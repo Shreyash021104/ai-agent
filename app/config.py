@@ -22,6 +22,13 @@ class Config:
     circuit_breaker_threshold: int = int(os.getenv("CIRCUIT_BREAKER_THRESHOLD", "3"))
     tool_timeout_seconds: float = float(os.getenv("TOOL_TIMEOUT_SECONDS", "10"))
 
+    # Human-in-the-loop approval. Comma-separated tool names that need a human
+    # "yes" before they run ("*" = every side-effecting tool). Empty = off.
+    # The web UI can also switch approval on per run.
+    require_approval: str = os.getenv("REQUIRE_APPROVAL", "")
+    # How long a run waits for a decision before treating it as "rejected".
+    approval_timeout_seconds: float = float(os.getenv("APPROVAL_TIMEOUT_SECONDS", "300"))
+
     # Scoped workspace for file tools + code execution.
     workspace_dir: str = os.getenv("WORKSPACE_DIR", os.path.join(os.getcwd(), "workspace"))
 

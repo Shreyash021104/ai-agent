@@ -1,23 +1,33 @@
 """HTTP API + chat UI. POST /run streams the agent's work as Server-Sent Events
-so the UI shows each tool call and result live, not just the final answer."""
+so the UI shows each tool call and result live, not just the final answer.
+
+Approval mode: when a run asks for approval, the stream emits an
+`approval_required` event and the agent waits; the UI answers with
+POST /api/runs/{run_id}/approvals/{call_id}. Every run is saved, and
+GET /api/runs + GET /api/runs/{run_id} serve the history and full trace."""
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
-from .agent import Agent
+from .agent import Agent, resolve_approval_set
+from .approvals import ApprovalBroker
 from .config import cfg
 from .db import Store
 from .llm import default_llm
+from .tools import side_effect_tools
 
 PAGE = (Path(__file__).parent / "page.html").read_text()
 _store: Store | None = None
+broker = ApprovalBroker(cfg.approval_timeout_seconds)
 
 
 @asynccontextmanager
@@ -33,8 +43,23 @@ app = FastAPI(title="ai-agent", lifespan=lifespan)
 
 
 class RunBody(BaseModel):
-    task: str
-    session: str = "default"
+    task: str = Field(min_length=1, max_length=4000)
+    session: str = Field(default="default", max_length=200)
+    # Tool names needing a human "yes" first; ["*"] = all side-effecting tools.
+    # Omit to use the server's REQUIRE_APPROVAL setting.
+    require_approval: Optional[list[str]] = None
+
+
+class DecisionBody(BaseModel):
+    approved: bool
+    reason: str = Field(default="", max_length=500)
+
+
+def _check_uuid(run_id: str) -> str:
+    try:
+        return str(uuid.UUID(run_id))
+    except ValueError:
+        raise HTTPException(404, "run not found")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -46,23 +71,56 @@ async def index():
 async def config():
     return {"llm": "groq" if cfg.groq_api_key else "mock",
             "max_iterations": cfg.max_iterations,
-            "circuit_breaker_threshold": cfg.circuit_breaker_threshold}
+            "circuit_breaker_threshold": cfg.circuit_breaker_threshold,
+            "side_effect_tools": side_effect_tools(),
+            "default_require_approval": sorted(resolve_approval_set(None)),
+            "approval_timeout_seconds": cfg.approval_timeout_seconds}
 
 
 @app.post("/run")
-async def run(body: RunBody):
+def run(body: RunBody):
     agent = Agent(_store, default_llm())
 
     def stream():
-        for ev in agent.run(body.task, session=body.session):
-            yield f"data: {json.dumps(ev)}\n\n"
+        # Sync generator: Starlette pulls it from a worker thread, so the agent
+        # can block inside broker.wait() without stalling the event loop.
+        for ev in agent.run(body.task, session=body.session,
+                            require_approval=body.require_approval,
+                            approver=broker.wait):
+            yield f"data: {json.dumps(jsonable_encoder(ev))}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.post("/api/runs/{run_id}/approvals/{call_id}")
+def decide(run_id: str, call_id: str, body: DecisionBody):
+    if not broker.decide(_check_uuid(run_id), call_id, body.approved, body.reason):
+        raise HTTPException(404, "no pending approval for that run and call "
+                                 "(already decided, timed out, or unknown)")
+    return {"ok": True, "approved": body.approved}
+
+
+@app.get("/api/approvals")
+def pending_approvals(run_id: Optional[str] = None):
+    return broker.pending(_check_uuid(run_id) if run_id else None)
+
+
+@app.get("/api/runs")
+def list_runs(limit: int = Query(20, ge=1, le=100), session: Optional[str] = None):
+    return jsonable_encoder(_store.list_runs(limit=limit, session=session))
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str):
+    row = _store.get_run(_check_uuid(run_id))
+    if row is None:
+        raise HTTPException(404, "run not found")
+    return jsonable_encoder(row)
+
+
 @app.get("/api/memories")
-async def memories(q: str = ""):
+def memories(q: str = ""):
     if q:
         return _store.recall(q, top_k=10)
     # recent memories

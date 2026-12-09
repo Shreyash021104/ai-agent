@@ -31,12 +31,14 @@ CREATE TABLE IF NOT EXISTS runs (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   session    text,
   task       text NOT NULL,
-  status     text NOT NULL DEFAULT 'running', -- running | done | halted
+  status     text NOT NULL DEFAULT 'running', -- running | done | halted | abandoned
   iterations int NOT NULL DEFAULT 0,
   trace      jsonb NOT NULL DEFAULT '[]',
   answer     text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS runs_created_at_idx ON runs (created_at DESC);
 """
 
 
@@ -99,3 +101,15 @@ class Store:
     def get_run(self, run_id: str) -> Optional[dict]:
         with self.pool.connection() as conn:
             return conn.execute("SELECT * FROM runs WHERE id=%s", (run_id,)).fetchone()
+
+    def list_runs(self, limit: int = 20, session: str | None = None) -> list[dict]:
+        """Most recent runs first, without the (possibly large) trace."""
+        limit = max(1, min(int(limit), 100))
+        q = ("SELECT id, session, task, status, iterations, answer, created_at, "
+             "(SELECT count(*) FROM jsonb_array_elements(trace) e "
+             " WHERE e->>'type' = 'approval') AS approvals "
+             "FROM runs {where} ORDER BY created_at DESC LIMIT %s")
+        with self.pool.connection() as conn:
+            if session:
+                return conn.execute(q.format(where="WHERE session=%s"), (session, limit)).fetchall()
+            return conn.execute(q.format(where=""), (limit,)).fetchall()

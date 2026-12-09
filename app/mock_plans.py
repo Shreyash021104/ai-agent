@@ -17,7 +17,12 @@ def default_demo_plan(messages: list[dict]) -> dict:
         # 3) recover from the failure by creating the file
         return {"tool": "write_file",
                 "args": {"path": "summary.txt", "content": "The sum of 1..100 is 5050."}}
-    # 4) finish, referencing recalled memory if any was injected into context
+    # 4) finish, referencing recalled memory if any was injected into context.
+    # If a human rejected the write in approval mode, say so honestly.
+    tool_msgs = [m.get("content") or "" for m in messages if m.get("role") == "tool"]
+    if any("rejected by human" in c for c in tool_msgs[2:]):
+        return {"content": "I computed 1+…+100 = 5050 (via the code tool), but you "
+                           "declined the write, so nothing was saved to summary.txt."}
     recalled = any("Relevant memories" in (m.get("content") or "")
                    for m in messages if m.get("role") == "system")
     extra = " I also recalled context from an earlier session." if recalled else ""
