@@ -4,7 +4,9 @@
 
 Please do not open a public issue for security problems. Use GitHub's private
 vulnerability reporting instead: the **Security** tab of this repository, then
-**Report a vulnerability**. You should get a first reply within 7 days.
+**Report a vulnerability**. If that button is not shown, open an issue titled
+"Security contact request" with no details, and the maintainer will reach out
+privately. You should get a first reply within 7 days.
 
 ## What this project is, and is not
 
