@@ -29,3 +29,18 @@ def test_path_traversal_is_blocked():
         write_file({"path": "../../etc/evil.txt", "content": "nope"})
     with pytest.raises(ToolError, match="escapes the workspace"):
         read_file({"path": "../../../etc/passwd"})
+
+
+def test_run_code_cannot_read_server_secrets(monkeypatch):
+    # Model-written code can be steered by a prompt injection (e.g. a web page),
+    # so it must not inherit the server's API key or database password.
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_should_not_leak")
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:secretpw@db/x")
+    out = run_code({"code": "import os; print(sorted(os.environ))"})
+    assert "GROQ_API_KEY" not in out and "DATABASE_URL" not in out
+    assert "gsk_should_not_leak" not in run_code({"code": "import os; print(os.environ.get('GROQ_API_KEY'))"})
+
+
+def test_side_effecting_tools_are_flagged():
+    from app.tools import side_effect_tools
+    assert set(side_effect_tools()) == {"run_code", "write_file"}
