@@ -26,12 +26,29 @@
   .final{border-color:var(--green);background:rgba(110,231,183,.06);} .final .h{color:var(--green);}
   .halt{border-color:var(--red);background:rgba(255,92,92,.06);} .halt .h{color:var(--red);}
   .task{border-color:var(--border);opacity:.85;} .task .h{color:var(--fg);}
+  .appr{border-color:var(--amber);background:rgba(245,166,35,.07);} .appr .h{color:var(--amber);}
+  .appr .actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;}
+  .appr .actions input{flex:1;min-width:160px;padding:8px 10px;font-size:12px;}
+  .appr .actions button{padding:8px 14px;font-size:12px;} .btn-no{background:#3a2328;color:var(--red);}
+  .ok .h{color:var(--green);} .no .h{color:var(--red);}
+  .opts{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin:-8px 0 16px;}
+  .tabs{display:flex;gap:6px;margin-bottom:16px;}
+  .tabs button{background:transparent;color:var(--muted);border:1px solid var(--border);padding:6px 14px;font-size:12px;}
+  .tabs button.on{color:var(--fg);border-color:var(--blue);}
+  .run{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;cursor:pointer;}
+  .run:hover{border-color:var(--blue);}
+  .st{font-family:ui-monospace,monospace;font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);}
+  .st.done{color:var(--green);} .st.halted,.st.abandoned{color:var(--red);} .st.running{color:var(--amber);}
+  .meta{color:var(--muted);font-size:11px;font-family:ui-monospace,monospace;}
+  .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 </style>
 </head>
 <body>
 <header><span class="dot"></span><h1>Loop</h1><span style="color:var(--muted)">a tool-calling AI agent with memory</span>
   <span class="pill" id="mode">…</span></header>
 <div class="wrap">
+  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button></div>
+  <section id="view-run">
   <div class="composer">
     <input id="task" placeholder="Give the agent a task…" />
     <button id="go">Run</button>
@@ -41,14 +58,24 @@
     <span data-t="Search the web for the capital of France">▸ web search</span>
     <span data-t="What did I ask you to compute last time?">▸ recall a past task</span>
   </div>
+  <label class="opts"><input type="checkbox" id="approve" checked style="flex:none" />
+    Ask me before side-effecting tools run (<span id="se">run_code, write_file</span>)</label>
   <div id="feed"></div>
+  </section>
+  <section id="view-hist" hidden>
+    <div id="runs"></div>
+  </section>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => (s==null?"":String(s)).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 
-fetch("/api/config").then(r=>r.json()).then(c=>{ $("mode").textContent = `LLM: ${c.llm} · breaker@${c.circuit_breaker_threshold}`; });
+fetch("/api/config").then(r=>r.json()).then(c=>{
+  $("mode").textContent = `LLM: ${c.llm} · breaker@${c.circuit_breaker_threshold}`;
+  if (c.side_effect_tools) $("se").textContent = c.side_effect_tools.join(", ");
+});
+let runId = null;
 
 document.querySelectorAll(".ex span").forEach(s => s.onclick = () => { $("task").value = s.dataset.t; });
 
@@ -67,8 +94,9 @@ async function run() {
   $("feed").innerHTML = "";
   card("task", "▸ TASK", esc(task));
 
+  const body = {task, require_approval: $("approve").checked ? ["*"] : []};
   const resp = await fetch("/run", {method:"POST", headers:{"content-type":"application/json"},
-                                    body: JSON.stringify({task})});
+                                    body: JSON.stringify(body)});
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -87,8 +115,35 @@ async function run() {
   $("go").disabled = false;
 }
 
-function render(ev) {
+async function decide(callId, approved, box) {
+  const reason = box.querySelector("input").value;
+  box.querySelectorAll("button").forEach(b => b.disabled = true);
+  const r = await fetch(`/api/runs/${runId}/approvals/${encodeURIComponent(callId)}`, {
+    method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify({approved, reason})});
+  if (!r.ok) box.querySelector(".actions").textContent = "Too late: this request already timed out or was decided.";
+  else box.querySelector(".actions").remove();
+}
+
+function approvalCard(ev) {
+  card("appr", `⚖ approval needed · ${esc(ev.name)}`, esc(JSON.stringify(ev.args, null, 2)));
+  const box = $("feed").lastChild;
+  const a = document.createElement("div");
+  a.className = "actions";
+  a.innerHTML = `<input placeholder="Reason (optional, shown to the agent if you reject)" />
+                 <button class="btn-ok">Approve</button><button class="btn-no">Reject</button>`;
+  box.appendChild(a);
+  a.querySelector(".btn-ok").onclick = () => decide(ev.call_id, true, box);
+  a.querySelector(".btn-no").onclick = () => decide(ev.call_id, false, box);
+  a.querySelector(".btn-ok").focus();
+}
+
+function render(ev, replay) {
   switch (ev.type) {
+    case "start": runId = ev.run_id; break;
+    case "approval_required": if (replay) card("appr", `⚖ approval needed · ${esc(ev.name)}`, esc(JSON.stringify(ev.args)));
+                              else approvalCard(ev); break;
+    case "approval": card(ev.approved ? "ok" : "no", ev.approved ? `✓ approved · ${esc(ev.name)}` : `✗ rejected · ${esc(ev.name)}`,
+                          esc(ev.reason)); break;
     case "memory": card("mem", `🧠 recalled ${ev.recalled.length} memory(ies)`,
                          ev.recalled.map(m=>`• (${m.score}) ${esc(m.text)}`).join("\n")); break;
     case "tool_call": card("tc", `🔧 tool · ${esc(ev.name)}`, esc(JSON.stringify(ev.args))); break;
@@ -98,6 +153,36 @@ function render(ev) {
     case "halted": card("halt", "⛔ halted", esc(ev.reason)); break;
   }
 }
+function show(view) {
+  $("view-run").hidden = view !== "run"; $("view-hist").hidden = view !== "hist";
+  $("tab-run").classList.toggle("on", view === "run"); $("tab-hist").classList.toggle("on", view === "hist");
+  if (view === "hist") loadRuns();
+}
+
+async function loadRuns() {
+  const runs = await (await fetch("/api/runs?limit=30")).json();
+  $("runs").innerHTML = runs.length ? "" : `<div class="meta">No runs yet. Run a task first.</div>`;
+  for (const r of runs) {
+    const d = document.createElement("div");
+    d.className = "event run";
+    d.innerHTML = `<span class="st ${esc(r.status)}">${esc(r.status)}</span>
+      <span class="t">${esc(r.task)}</span>
+      <span class="meta">${r.iterations} tools · ${r.approvals} decisions · ${esc(new Date(r.created_at).toLocaleString())}</span>`;
+    d.onclick = () => replay(r.id);
+    $("runs").appendChild(d);
+  }
+}
+
+async function replay(id) {
+  const r = await (await fetch(`/api/runs/${id}`)).json();
+  show("run");
+  $("feed").innerHTML = "";
+  card("task", `▸ TASK · replay of run ${esc(id.slice(0, 8))}`, esc(r.task));
+  for (const ev of r.trace) render(ev, true);
+}
+
+$("tab-run").onclick = () => show("run");
+$("tab-hist").onclick = () => show("hist");
 $("go").onclick = run;
 $("task").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
 </script>

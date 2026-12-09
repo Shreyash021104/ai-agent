@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: the job only needs to read the code.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -43,5 +47,5 @@ jobs:
       - name: Create database + schema
         run: python scripts/migrate.py
 
-      - name: Run tests (agent loop, tools, circuit breaker, memory)
+      - name: Run tests (agent loop, tools, circuit breaker, approvals, run log, memory)
         run: python -m pytest -q

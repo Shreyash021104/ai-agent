@@ -26,6 +26,9 @@ class Tool:
     description: str
     parameters: dict            # JSON schema
     fn: Callable[[dict], str]
+    # True for tools that change something outside the conversation (run code,
+    # write files). These are the ones a human is asked to approve in approval mode.
+    side_effects: bool = False
 
     def spec(self) -> dict:
         # OpenAI/Groq tool-calling format.
@@ -36,15 +39,31 @@ class Tool:
 TOOLS: dict[str, Tool] = {}
 
 
-def tool(name: str, description: str, parameters: dict):
+def tool(name: str, description: str, parameters: dict, *, side_effects: bool = False):
     def deco(fn: Callable[[dict], str]) -> Callable[[dict], str]:
-        TOOLS[name] = Tool(name, description, parameters, fn)
+        TOOLS[name] = Tool(name, description, parameters, fn, side_effects)
         return fn
     return deco
 
 
 def tool_specs() -> list[dict]:
     return [t.spec() for t in TOOLS.values()]
+
+
+def side_effect_tools() -> list[str]:
+    """Names of tools that act on the outside world (the default approval set)."""
+    return [t.name for t in TOOLS.values() if t.side_effects]
+
+
+def sandbox_env() -> dict[str, str]:
+    """The ONLY environment variables model-written code gets to see.
+
+    The server's own environment holds secrets (GROQ_API_KEY, DATABASE_URL with
+    its password). Code the model writes can be steered by anything it read, for
+    example a web search result, so it must never inherit them."""
+    ws = os.path.realpath(cfg.workspace_dir)
+    return {"PATH": "/usr/bin:/bin", "HOME": ws, "TMPDIR": ws,
+            "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8"}
 
 
 # ── Workspace helpers (path-traversal safe) ────────────────────────────────
@@ -80,7 +99,8 @@ def web_search(args: dict) -> str:
 
 
 @tool("run_code", "Execute a short Python snippet and return its stdout/stderr. Sandboxed with a timeout and memory cap.",
-      {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})
+      {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
+      side_effects=True)
 def run_code(args: dict) -> str:
     code = args.get("code", "")
     if not code.strip():
@@ -96,7 +116,8 @@ def run_code(args: dict) -> str:
         proc = subprocess.run(
             [sys.executable, "-I", "-c", code],  # -I: isolated mode (no env/user site)
             capture_output=True, text=True, timeout=cfg.tool_timeout_seconds,
-            cwd=_safe_path("."), preexec_fn=limits if os.name != "nt" else None,
+            cwd=_safe_path("."), env=sandbox_env(),  # no server secrets in the child
+            preexec_fn=limits if os.name != "nt" else None,
         )
     except subprocess.TimeoutExpired:
         raise ToolError(f"code timed out after {cfg.tool_timeout_seconds}s")
@@ -109,7 +130,8 @@ def run_code(args: dict) -> str:
 
 @tool("write_file", "Write text to a file in the agent's workspace.",
       {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-       "required": ["path", "content"]})
+       "required": ["path", "content"]},
+      side_effects=True)
 def write_file(args: dict) -> str:
     path = _safe_path(args["path"])
     with open(path, "w") as f:
