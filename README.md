@@ -11,6 +11,42 @@ limits. Runs **keyless** on a deterministic mock LLM, or on Groq with a free API
   <em>The agent working a task tool-by-tool, recovering from a deliberate tool failure, then recalling a memory from an earlier run. (<a href="docs/demo.mp4">full-quality video</a>)</em>
 </p>
 
+## New: ask before it acts (approval mode) and see every past run
+
+An agent that can run code and write files should not do it behind your back.
+Tick **"Ask me before side-effecting tools run"** in the UI (on by default) and the
+agent stops before every `run_code` or `write_file` call, shows you the exact
+arguments, and waits. **Approve** and it runs. **Reject** (optionally with a reason)
+and the call never executes; the reason goes back to the model so it can change
+course. Every run, including who approved what, is saved and shown in the
+**History** tab, where you can replay its full trace.
+
+<p align="center">
+  <img src="docs/approval.png" alt="The agent paused before a write_file call, showing the arguments with Approve and Reject buttons" width="80%" />
+  <br>
+  <em>Real screenshot of the keyless mock mode: run_code was approved, write_file is waiting for a decision.</em>
+</p>
+
+The same works in the terminal and over HTTP:
+
+```bash
+python -m app run --approve "Compute the sum of 1..100 and save it to a file"   # y/N per call
+python -m app history          # last 10 runs: status, tool count, id, task
+python -m app show RUN_ID      # one run's full saved trace as JSON
+```
+
+| Endpoint | What it does |
+|---|---|
+| `POST /run` with `"require_approval": ["*"]` | stream a run; gated calls emit `approval_required` and wait |
+| `POST /api/runs/{run_id}/approvals/{call_id}` | `{"approved": false, "reason": "..."}` decides a waiting call |
+| `GET /api/approvals` | calls currently waiting for a decision |
+| `GET /api/runs`, `GET /api/runs/{run_id}` | run history and one run's full trace |
+
+Safety rules: approval **fails closed**. No approver, an approver error, or no
+decision within `APPROVAL_TIMEOUT_SECONDS` (default 300) all count as "rejected".
+A rejection is guidance, not a failure, so it never trips the circuit breaker.
+Set `REQUIRE_APPROVAL=*` to turn approval on for every API and CLI run by default.
+
 ## The problem this is built around
 
 The gap between "I've called an LLM API" and "I understand agents" is the gap that gets you
@@ -65,8 +101,8 @@ same loop runs a real tool-calling model.
 
 | Tool | What it does | Safety |
 |---|---|---|
-| `run_code` | Executes a Python snippet, returns stdout/stderr | Subprocess in isolated mode, wall-clock **timeout**, CPU rlimit |
-| `write_file` / `read_file` | Read/write text in the agent's workspace | Paths resolved and **confined to the workspace** (traversal blocked) |
+| `run_code` | Executes a Python snippet, returns stdout/stderr | Subprocess in isolated mode, wall-clock **timeout**, CPU rlimit, **no server secrets in its environment**, approval-gated |
+| `write_file` / `read_file` | Read/write text in the agent's workspace | Paths resolved and **confined to the workspace** (traversal blocked); `write_file` is approval-gated |
 | `web_search` | Looks up info via DuckDuckGo (no key) | Timeout-bounded; graceful failure |
 
 ## The hardest decisions
@@ -109,7 +145,11 @@ They cover: the agent **completing a multi-tool task and recovering** from a del
 failure; the **circuit breaker** halting repeated same-tool failures at the threshold; an
 unknown tool being handled as an error (not a crash); **sandboxed code execution** with a
 timeout; **path-traversal** being blocked in the file tools; and memory **store → similarity
-retrieval** (relevant memory found, irrelevant query returns nothing).
+retrieval** (relevant memory found, irrelevant query returns nothing); the **approval gate**
+(approved calls run, rejected calls never execute, missing/broken/slow approvers fail
+closed, rejections don't trip the breaker); the **run log** (every run saved, abandoned
+streams recorded); and an **end-to-end HTTP run** on a live server that pauses for
+approval and resumes when a second request decides it.
 
 ## Running locally
 
@@ -135,11 +175,19 @@ export GROQ_API_KEY=gsk_...
   the embedder is already abstracted behind one function.
 - **Stronger sandboxing** for `run_code` — a container or gVisor/Firecracker microVM rather
   than a subprocess, with no network and a read-only FS.
+- **Approvals across several API workers.** Pending approvals live in one process
+  (a dict plus `threading.Event`); with several workers they would move to Postgres
+  `LISTEN/NOTIFY` or Redis so any worker can accept the decision.
 - **Parallel tool calls** — the loop currently executes tool calls sequentially; models can
   request several at once.
 - **Streaming tokens** from the model (not just events) for a snappier UI.
 - **Memory hygiene** — dedupe/summarize memories and add recency/importance weighting so the
   store doesn't grow unbounded or drown relevant facts.
+
+## Security
+
+See [SECURITY.md](SECURITY.md). Short version: `run_code` is a subprocess, not a
+container; keep the API on localhost and use approval mode with a real model.
 
 ## License
 
