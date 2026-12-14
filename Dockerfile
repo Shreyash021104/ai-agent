@@ -10,7 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /srv
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# psycopg needs libpq; the slim image has none, so use psycopg's bundled binary
+# build (same version as requirements.txt).
+RUN pip install -r requirements.txt "psycopg[binary]==3.3.4"
 
 COPY app ./app
 COPY scripts ./scripts
