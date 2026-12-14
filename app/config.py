@@ -29,6 +29,15 @@ class Config:
     # How long a run waits for a decision before treating it as "rejected".
     approval_timeout_seconds: float = float(os.getenv("APPROVAL_TIMEOUT_SECONDS", "300"))
 
+    # Cost control. Prices are US dollars per million tokens, copied from your
+    # provider's pricing page; empty = unknown (cost is shown as unknown, never
+    # guessed). Budgets cap each run: 0 / empty = no cap. A run that goes over
+    # stops before running any more tools.
+    price_input_per_mtok: str = os.getenv("PRICE_INPUT_PER_MTOK", "")
+    price_output_per_mtok: str = os.getenv("PRICE_OUTPUT_PER_MTOK", "")
+    max_tokens_per_run: int = int(os.getenv("MAX_TOKENS_PER_RUN", "0") or 0)
+    max_cost_per_run_usd: str = os.getenv("MAX_COST_PER_RUN_USD", "")
+
     # Scoped workspace for file tools + code execution.
     workspace_dir: str = os.getenv("WORKSPACE_DIR", os.path.join(os.getcwd(), "workspace"))
 

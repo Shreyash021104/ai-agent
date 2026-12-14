@@ -16,6 +16,7 @@ from typing import Callable, Optional
 import httpx
 
 from .config import cfg
+from .usage import Usage, estimate_tokens
 
 
 @dataclass
@@ -29,6 +30,9 @@ class ToolCall:
 class Assistant:
     content: Optional[str] = None
     tool_calls: list[ToolCall] = field(default_factory=list)
+    # Tokens this reply cost. Real for Groq; an estimate for the mock; None if
+    # the provider did not say.
+    usage: Optional[Usage] = None
 
 
 class LLM:
@@ -53,9 +57,21 @@ class MockLLM(LLM):
             self.plan[self.i] if self.i < len(self.plan) else {"content": "Done."})
         self.i += 1
         if "tool" in step:
-            return Assistant(tool_calls=[ToolCall(
+            out = Assistant(tool_calls=[ToolCall(
                 id=f"call_{uuid.uuid4().hex[:8]}", name=step["tool"], arguments=step.get("args", {}))])
-        return Assistant(content=step.get("content", "Done."))
+        else:
+            out = Assistant(content=step.get("content", "Done."))
+        # No tokenizer offline: estimate (~4 chars/token) and say it is an estimate.
+        # A plan step may pin exact numbers with "usage": {"input": n, "output": m}.
+        if "usage" in step:
+            out.usage = Usage(int(step["usage"].get("input", 0)),
+                              int(step["usage"].get("output", 0)), estimated=True)
+        else:
+            sent = estimate_tokens(messages) + estimate_tokens(tools)
+            got = estimate_tokens(out.content or [
+                {"name": c.name, "arguments": c.arguments} for c in out.tool_calls])
+            out.usage = Usage(sent, got, estimated=True)
+        return out
 
 
 # ── Groq (real) ─────────────────────────────────────────────────────────────
@@ -73,7 +89,8 @@ class GroqLLM(LLM):
             "tools": tools, "tool_choice": "auto", "temperature": 0.2,
         })
         resp.raise_for_status()
-        msg = resp.json()["choices"][0]["message"]
+        data = resp.json()
+        msg = data["choices"][0]["message"]
         calls = []
         for tc in msg.get("tool_calls") or []:
             try:
@@ -81,7 +98,18 @@ class GroqLLM(LLM):
             except json.JSONDecodeError:
                 args = {}
             calls.append(ToolCall(id=tc["id"], name=tc["function"]["name"], arguments=args))
-        return Assistant(content=msg.get("content"), tool_calls=calls)
+        return Assistant(content=msg.get("content"), tool_calls=calls,
+                         usage=parse_usage(data.get("usage")))
+
+
+def parse_usage(u: Optional[dict]) -> Optional[Usage]:
+    """Read an OpenAI-compatible `usage` block (Groq uses this format)."""
+    if not isinstance(u, dict):
+        return None
+    try:
+        return Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0))
+    except (TypeError, ValueError):
+        return None
 
 
 def default_llm() -> LLM:

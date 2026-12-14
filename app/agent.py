@@ -7,6 +7,9 @@ answer, or a guardrail stops it:
   • max_iterations   — don't loop forever
   • circuit breaker  — if the SAME tool fails N times in a row, halt and report
                        partial progress instead of thrashing
+  • token / cost budget: after every model reply, add up tokens (and dollars,
+                       if prices are set); over the run's cap, stop before
+                       running any more tools
   • approval gate    — in approval mode, side-effecting tools (run_code,
                        write_file) wait for a human "approve" or "reject" before
                        they run; a rejection is fed back to the model as data
@@ -24,6 +27,7 @@ from .config import cfg
 from .db import Store
 from .llm import LLM, Assistant
 from .tools import TOOLS, ToolError, side_effect_tools, tool_specs
+from .usage import Budget, Prices, RunUsage
 
 
 @dataclass
@@ -74,13 +78,17 @@ class Agent:
 
     def run(self, task: str, session: str | None = None, *,
             require_approval: Optional[Iterable[str] | str] = None,
-            approver: Optional[Approver] = None) -> Iterator[dict]:
+            approver: Optional[Approver] = None,
+            budget: Optional[Budget] = None) -> Iterator[dict]:
         """Run the agent, yielding events as it works (for streaming UIs).
 
         require_approval: tool names that need a human decision before running
         (None = use the REQUIRE_APPROVAL setting). If a tool needs approval and
-        no approver is given, the call is rejected (fail closed, never open)."""
+        no approver is given, the call is rejected (fail closed, never open).
+        budget: per-run token / dollar caps (None = server settings)."""
         gated = resolve_approval_set(require_approval)
+        budget = budget if budget is not None else Budget.resolve()
+        usage = RunUsage(prices=Prices.from_config())
         run_id = self.store.start_run(task, session)
         trace: list[dict] = []
 
@@ -89,20 +97,22 @@ class Agent:
             return ev
 
         yield emit({"type": "start", "task": task, "run_id": run_id,
-                    "approval_required_for": sorted(gated)})
+                    "approval_required_for": sorted(gated), "budget": budget.as_dict()})
 
         state = {"saved": False}
         try:
-            yield from self._loop(task, session, run_id, gated, approver, emit, trace, state)
+            yield from self._loop(task, session, run_id, gated, approver, emit, trace, state,
+                                  budget, usage)
         finally:
             if not state["saved"]:
                 # The consumer stopped early (e.g. the browser tab was closed) or
                 # something crashed. Record it so no run is stuck as "running".
                 self.store.finish_run(run_id, status="abandoned",
                                       iterations=sum(1 for e in trace if e["type"] == "tool_call"),
-                                      trace=trace, answer="")
+                                      trace=trace, answer="", usage=usage.as_dict())
 
-    def _loop(self, task, session, run_id, gated, approver, emit, trace, state) -> Iterator[dict]:
+    def _loop(self, task, session, run_id, gated, approver, emit, trace, state,
+              budget: Budget, usage: RunUsage) -> Iterator[dict]:
         # 1) Long-term memory retrieval
         memories = self.store.recall(task, top_k=cfg.memory_top_k)
         if memories:
@@ -122,11 +132,24 @@ class Agent:
 
         for iteration in range(1, cfg.max_iterations + 1):
             assistant = self.llm.chat(messages, tool_specs())
+            usage.add(assistant.usage)
+            yield emit({"type": "usage", "iteration": iteration, **usage.as_dict(),
+                        "budget": budget.as_dict()})
 
             if not assistant.tool_calls:
                 answer = assistant.content or ""
                 status = "done"
                 yield emit({"type": "final", "answer": answer, "iterations": iteration})
+                break
+
+            # Budget check at the turn boundary: the reply is already paid for, but
+            # if it put us over the cap we do NOT run the tools it asked for.
+            over = usage.over(budget)
+            if over:
+                answer = f"Stopped: {over}. The tool call(s) it proposed were not run."
+                status = "over_budget"
+                yield emit({"type": "halted", "reason": answer, "budget_exceeded": True,
+                            "usage": usage.as_dict(), "budget": budget.as_dict()})
                 break
 
             messages.append(_assistant_msg(assistant))
@@ -199,10 +222,11 @@ class Agent:
         # 2) Persist the outcome for future recall.
         self.store.remember(f"Task: {task}\nOutcome: {answer}",
                             kind="task_outcome", session=session)
-        done = emit({"type": "done", "status": status, "run_id": run_id})
+        done = emit({"type": "done", "status": status, "run_id": run_id,
+                     "usage": usage.as_dict()})
         # 3) Save the full run to the run log (history + replay).
         self.store.finish_run(run_id, status=status, iterations=tool_calls,
-                              trace=trace, answer=answer)
+                              trace=trace, answer=answer, usage=usage.as_dict())
         state["saved"] = True
         yield done
 
@@ -212,9 +236,12 @@ class Agent:
         for ev in self.run(task, session, **kw):
             trace.append(ev)
             if ev["type"] == "final":
-                answer, status = ev["answer"], "done"
+                answer = ev["answer"]
             elif ev["type"] == "halted":
-                answer, status = ev["reason"], "halted"
+                answer = ev["reason"]
+            elif ev["type"] == "done":
+                status = ev["status"]
         return {"trace": trace, "answer": answer, "status": status,
+                "usage": trace[-1].get("usage") if trace else None,
                 "run_id": trace[0]["run_id"],
                 "iterations": sum(1 for e in trace if e["type"] == "tool_call")}

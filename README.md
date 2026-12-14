@@ -11,7 +11,62 @@ limits. Runs **keyless** on a deterministic mock LLM, or on Groq with a free API
   <em>The agent working a task tool-by-tool, recovering from a deliberate tool failure, then recalling a memory from an earlier run. (<a href="docs/demo.mp4">full-quality video</a>)</em>
 </p>
 
-## New: ask before it acts (approval mode) and see every past run
+## Quick start (one command, no API key)
+
+```bash
+git clone https://github.com/Shreyash021104/ai-agent && cd ai-agent
+docker compose up --build        # app + Postgres; open http://127.0.0.1:8095
+```
+
+It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...` in a
+`.env` file next to `docker-compose.yml` (free key at [console.groq.com](https://console.groq.com))
+and run the same command. CI runs this exact quick start on every pull request.
+No Docker? See [Running locally](#running-locally).
+
+## New: see what every run costs, and cap it
+
+An agent that loops can quietly burn tokens. Loop now counts the tokens of every model
+reply, shows a live meter while the run works, and can stop a run that goes over a
+**token budget** or a **dollar budget**. When a run goes over, it stops *before* running
+the tools the model just asked for, so a budget stop never leaves a half-done write behind.
+
+<p align="center">
+  <img src="docs/budget.png" alt="A run with a 1,000-token budget: the live meter shows 1,254 tokens and the run is stopped by budget before its next tool call" width="80%" />
+  <br>
+  <em>Real screenshot (keyless mock mode, example prices of $0.59 / $0.79 per million tokens set by hand):
+  a 1,000-token budget stops the run after its third model call.</em>
+</p>
+
+The **Usage** tab adds it all up: runs, tokens, average per run, cost, runs stopped by a
+budget, tokens per day and the five most expensive runs (click one to replay it).
+
+<p align="center">
+  <img src="docs/usage.png" alt="The Usage tab: runs, tokens, average per run, cost, runs stopped by budget, and the most expensive runs" width="80%" />
+</p>
+
+```bash
+python -m app run --max-tokens 20000 --max-cost 0.05 "your task"   # cap one run
+python -m app usage 7                                              # last 7 days
+python -m app history                                              # now with tokens and cost
+```
+
+| Setting / field | Meaning |
+|---|---|
+| `MAX_TOKENS_PER_RUN`, `MAX_COST_PER_RUN_USD` | default caps for every run (empty or 0 = no cap) |
+| `PRICE_INPUT_PER_MTOK`, `PRICE_OUTPUT_PER_MTOK` | US dollars per million tokens, copied from your provider's pricing page |
+| `POST /run` with `"max_tokens"` / `"max_cost_usd"` | caps for this run only (0 turns a cap off) |
+| `GET /api/usage?days=30` | totals, per day, and the top 5 runs |
+
+Honest limits:
+- **Token counts are real with Groq** (read from the `usage` block of each response) and
+  **estimates with the keyless mock** (about 4 characters per token). Estimates are always
+  labelled "estimated" in the UI, CLI and API.
+- **No prices are built in**, because they change. Without prices, cost shows as
+  "unknown", never a guessed number, and a dollar cap cannot be enforced (the token cap still works).
+- The check runs after each model reply, so a run can overshoot by one reply. That reply is
+  already paid for; its tool calls are not run. A final answer that crosses the line is kept.
+
+## Ask before it acts (approval mode) and see every past run
 
 An agent that can run code and write files should not do it behind your back.
 Tick **"Ask me before side-effecting tools run"** in the UI (on by default) and the
@@ -91,8 +146,9 @@ same loop runs a real tool-calling model.
                  │                         success → feed result back, loop
                  │                         failure → feed error back
                  │                                    same tool fails N× → circuit breaker halts
+                 │  add the reply's tokens to the run total ─► over budget? stop here
                  ▼
-            final answer (or halted: iteration cap / breaker)
+            final answer (or halted: iteration cap / breaker / budget)
                  │
                  └─► 4. store the outcome in long-term memory for next time
 ```
@@ -149,7 +205,10 @@ retrieval** (relevant memory found, irrelevant query returns nothing); the **app
 (approved calls run, rejected calls never execute, missing/broken/slow approvers fail
 closed, rejections don't trip the breaker); the **run log** (every run saved, abandoned
 streams recorded); and an **end-to-end HTTP run** on a live server that pauses for
-approval and resumes when a second request decides it.
+approval and resumes when a second request decides it; and **cost control** (token
+counting for mock and Groq replies, dollar maths, token and dollar budgets that stop
+the run before its next tool call, a budget beating a pending approval, the usage
+summary, and upgrading a database created by version 1.0).
 
 ## Running locally
 

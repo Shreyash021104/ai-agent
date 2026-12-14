@@ -4,7 +4,10 @@ so the UI shows each tool call and result live, not just the final answer.
 Approval mode: when a run asks for approval, the stream emits an
 `approval_required` event and the agent waits; the UI answers with
 POST /api/runs/{run_id}/approvals/{call_id}. Every run is saved, and
-GET /api/runs + GET /api/runs/{run_id} serve the history and full trace."""
+GET /api/runs + GET /api/runs/{run_id} serve the history and full trace.
+
+Cost control: every run reports tokens (and dollars, if prices are set) as it
+goes, can be given a token or dollar budget, and GET /api/usage sums it up."""
 from __future__ import annotations
 
 import json
@@ -24,6 +27,7 @@ from .config import cfg
 from .db import Store
 from .llm import default_llm
 from .tools import side_effect_tools
+from .usage import Budget, Prices
 
 PAGE = (Path(__file__).parent / "page.html").read_text()
 _store: Store | None = None
@@ -48,6 +52,10 @@ class RunBody(BaseModel):
     # Tool names needing a human "yes" first; ["*"] = all side-effecting tools.
     # Omit to use the server's REQUIRE_APPROVAL setting.
     require_approval: Optional[list[str]] = None
+    # Budget for this run. Omit to use MAX_TOKENS_PER_RUN / MAX_COST_PER_RUN_USD;
+    # 0 turns that cap off for this run.
+    max_tokens: Optional[int] = Field(default=None, ge=0, le=100_000_000)
+    max_cost_usd: Optional[float] = Field(default=None, ge=0, le=10_000)
 
 
 class DecisionBody(BaseModel):
@@ -69,24 +77,31 @@ async def index():
 
 @app.get("/api/config")
 async def config():
+    prices = Prices.from_config()
     return {"llm": "groq" if cfg.groq_api_key else "mock",
             "max_iterations": cfg.max_iterations,
             "circuit_breaker_threshold": cfg.circuit_breaker_threshold,
             "side_effect_tools": side_effect_tools(),
             "default_require_approval": sorted(resolve_approval_set(None)),
-            "approval_timeout_seconds": cfg.approval_timeout_seconds}
+            "approval_timeout_seconds": cfg.approval_timeout_seconds,
+            "model": cfg.groq_model if cfg.groq_api_key else "mock",
+            "usage_estimated": not cfg.groq_api_key,
+            "prices": ({"input_per_mtok": prices.input_per_mtok,
+                        "output_per_mtok": prices.output_per_mtok} if prices.known else None),
+            "default_budget": Budget.resolve().as_dict()}
 
 
 @app.post("/run")
 def run(body: RunBody):
     agent = Agent(_store, default_llm())
+    budget = Budget.resolve(body.max_tokens, body.max_cost_usd)
 
     def stream():
         # Sync generator: Starlette pulls it from a worker thread, so the agent
         # can block inside broker.wait() without stalling the event loop.
         for ev in agent.run(body.task, session=body.session,
                             require_approval=body.require_approval,
-                            approver=broker.wait):
+                            approver=broker.wait, budget=budget):
             yield f"data: {json.dumps(jsonable_encoder(ev))}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream",
@@ -117,6 +132,12 @@ def get_run(run_id: str):
     if row is None:
         raise HTTPException(404, "run not found")
     return jsonable_encoder(row)
+
+
+@app.get("/api/usage")
+def usage(days: int = Query(30, ge=1, le=3650), session: Optional[str] = None):
+    """What the agent has cost: totals, per day, and the 5 most expensive runs."""
+    return jsonable_encoder(_store.usage_summary(days=days, session=session))
 
 
 @app.get("/api/memories")

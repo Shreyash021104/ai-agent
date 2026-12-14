@@ -49,3 +49,35 @@ jobs:
 
       - name: Run tests (agent loop, tools, circuit breaker, approvals, run log, memory)
         run: python -m pytest -q
+
+  # Proves the one-command quick start works on a clean machine: build the image,
+  # start app + Postgres with no API key, run a task with a tiny budget over HTTP,
+  # and check it was stopped and recorded.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker compose up (no API key)
+        run: docker compose up --build --detach --wait --wait-timeout 180
+
+      - name: Smoke test the running app
+        run: |
+          set -eu
+          curl -fsS http://127.0.0.1:8095/api/config | tee /tmp/config.json
+          grep -q '"llm":"mock"' /tmp/config.json
+          curl -fsS -N -X POST http://127.0.0.1:8095/run \
+            -H 'content-type: application/json' \
+            -d '{"task":"compute and save","require_approval":[],"max_tokens":50}' > /tmp/run.txt
+          tail -n 2 /tmp/run.txt
+          grep -q '"status": "over_budget"' /tmp/run.txt
+          curl -fsS 'http://127.0.0.1:8095/api/usage?days=1' | tee /tmp/usage.json
+          grep -q '"over_budget_runs":1' /tmp/usage.json
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down --volumes

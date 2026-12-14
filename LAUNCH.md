@@ -16,6 +16,13 @@ community asks.
   (breaker halts after 3 consecutive failures of the same tool).
 - Every run is saved with its full trace; the History tab replays it.
 - Found and fixed: model-written code could read the server's `GROQ_API_KEY` before this release.
+- Since 1.1.0 (verified 2026-12-14): every run records its tokens; a run can be given a token or
+  dollar budget and stops before running the tools of the reply that crossed it (status
+  `over_budget`). A 1,000-token budget stopped the keyless demo after its third model call at
+  1,254 estimated tokens. The mock model's counts are estimates (about 4 characters per token);
+  Groq counts come from the API response. No prices are built in.
+- `docker compose up --build` starts app + Postgres with no key; CI runs it on every PR.
+- 48 automated tests.
 
 ## Angle
 
