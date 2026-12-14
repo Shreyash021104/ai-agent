@@ -41,13 +41,29 @@
   .st.done{color:var(--green);} .st.halted,.st.abandoned{color:var(--red);} .st.running{color:var(--amber);}
   .meta{color:var(--muted);font-size:11px;font-family:ui-monospace,monospace;}
   .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .st.over_budget{color:var(--amber);}
+  .budget{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:-6px 0 16px;}
+  .budget input{flex:none;width:110px;padding:6px 8px;font-size:12px;}
+  .meter{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0 10px;margin-bottom:6px;display:none;}
+  .meter .row{display:flex;justify-content:space-between;font-family:ui-monospace,monospace;font-size:12px;color:var(--muted);}
+  .meter .row b{color:var(--fg);font-weight:600;}
+  .bar{height:6px;border-radius:999px;background:var(--panel);border:1px solid var(--border);overflow:hidden;margin-top:6px;}
+  .bar i{display:block;height:100%;width:0;background:var(--green);transition:width .2s;}
+  .bar i.warn{background:var(--amber);} .bar i.over{background:var(--red);}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px;}
+  .stat{border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--panel);}
+  .stat .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;}
+  .stat .v{font-size:20px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums;}
+  .note{color:var(--muted);font-size:12px;margin:0 0 14px;}
+  .days{display:flex;align-items:flex-end;gap:4px;height:80px;margin:6px 0 16px;}
+  .days div{flex:1;background:var(--blue);border-radius:3px 3px 0 0;min-height:2px;opacity:.8;}
 </style>
 </head>
 <body>
 <header><span class="dot"></span><h1>Loop</h1><span style="color:var(--muted)">a tool-calling AI agent with memory</span>
   <span class="pill" id="mode">…</span></header>
 <div class="wrap">
-  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button></div>
+  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button></div>
   <section id="view-run">
   <div class="composer">
     <input id="task" placeholder="Give the agent a task…" />
@@ -60,10 +76,21 @@
   </div>
   <label class="opts"><input type="checkbox" id="approve" checked style="flex:none" />
     Ask me before side-effecting tools run (<span id="se">run_code, write_file</span>)</label>
+  <div class="budget">Budget for this run:
+    <input id="maxtok" type="number" min="0" step="1000" placeholder="max tokens" title="Stop the run once it has used this many tokens. Empty = server default, 0 = no cap." />
+    <input id="maxcost" type="number" min="0" step="0.01" placeholder="max $" title="Stop the run once it has cost this many US dollars. Needs prices to be set on the server." />
+    <span id="bhint"></span></div>
+  <div class="meter" id="meter"><div class="row"><span id="mtok">0 tokens</span><span id="mcost"></span></div>
+    <div class="bar"><i id="mbar"></i></div></div>
   <div id="feed"></div>
   </section>
   <section id="view-hist" hidden>
     <div id="runs"></div>
+  </section>
+  <section id="view-usage" hidden>
+    <div class="budget">Period: <select id="udays" style="background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:6px">
+      <option value="1">last 24 hours</option><option value="7">last 7 days</option><option value="30" selected>last 30 days</option><option value="365">last year</option></select></div>
+    <div id="usage"></div>
   </section>
 </div>
 
@@ -71,10 +98,35 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => (s==null?"":String(s)).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 
+const num = (n) => Number(n||0).toLocaleString();
+const usd = (n) => n == null ? "unknown" : "$" + Number(n).toFixed(n < 1 ? 4 : 2);
+let CFG = {};
 fetch("/api/config").then(r=>r.json()).then(c=>{
-  $("mode").textContent = `LLM: ${c.llm} · breaker@${c.circuit_breaker_threshold}`;
+  CFG = c;
+  $("mode").textContent = `LLM: ${c.model || c.llm} · breaker@${c.circuit_breaker_threshold}`;
   if (c.side_effect_tools) $("se").textContent = c.side_effect_tools.join(", ");
+  const b = c.default_budget || {};
+  const parts = [];
+  if (b.max_tokens) parts.push(`${num(b.max_tokens)} tokens`);
+  if (b.max_cost_usd) parts.push(usd(b.max_cost_usd));
+  $("bhint").textContent = (parts.length ? `server default: ${parts.join(", ")}` : "no default cap")
+    + (c.prices ? "" : " · cost unknown: prices not set") + (c.usage_estimated ? " · mock model: token counts are estimates" : "");
+  if (!c.prices) { $("maxcost").disabled = true; $("maxcost").title = "Set PRICE_INPUT_PER_MTOK and PRICE_OUTPUT_PER_MTOK on the server to enable a dollar budget."; }
 });
+
+function meter(u, budget) {
+  $("meter").style.display = "block";
+  $("mtok").innerHTML = `<b>${num(u.total_tokens)}</b> tokens${u.estimated ? " (estimated)" : ""} · ${u.model_calls} model call(s)`
+    + (budget && budget.max_tokens ? ` · budget ${num(budget.max_tokens)}` : "");
+  $("mcost").innerHTML = u.cost_usd == null ? "cost unknown" : `<b>${usd(u.cost_usd)}</b>`
+    + (budget && budget.max_cost_usd ? ` of ${usd(budget.max_cost_usd)}` : "");
+  let frac = 0;
+  if (budget && budget.max_tokens) frac = Math.max(frac, u.total_tokens / budget.max_tokens);
+  if (budget && budget.max_cost_usd && u.cost_usd != null) frac = Math.max(frac, u.cost_usd / budget.max_cost_usd);
+  const bar = $("mbar");
+  bar.style.width = (budget && (budget.max_tokens || budget.max_cost_usd) ? Math.min(1, frac) * 100 : 100) + "%";
+  bar.className = frac > 1 ? "over" : frac > 0.8 ? "warn" : "";
+}
 let runId = null;
 
 document.querySelectorAll(".ex span").forEach(s => s.onclick = () => { $("task").value = s.dataset.t; });
@@ -95,8 +147,12 @@ async function run() {
   card("task", "▸ TASK", esc(task));
 
   const body = {task, require_approval: $("approve").checked ? ["*"] : []};
+  if ($("maxtok").value !== "") body.max_tokens = parseInt($("maxtok").value, 10);
+  if ($("maxcost").value !== "" && !$("maxcost").disabled) body.max_cost_usd = parseFloat($("maxcost").value);
+  $("meter").style.display = "none";
   const resp = await fetch("/run", {method:"POST", headers:{"content-type":"application/json"},
                                     body: JSON.stringify(body)});
+  if (!resp.ok) { card("halt", "⛔ could not start", esc(await resp.text())); $("go").disabled = false; return; }
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -137,9 +193,11 @@ function approvalCard(ev) {
   a.querySelector(".btn-ok").focus();
 }
 
+let lastBudget = null;
 function render(ev, replay) {
   switch (ev.type) {
-    case "start": runId = ev.run_id; break;
+    case "start": runId = ev.run_id; lastBudget = ev.budget; break;
+    case "usage": meter(ev, ev.budget || lastBudget); break;
     case "approval_required": if (replay) card("appr", `⚖ approval needed · ${esc(ev.name)}`, esc(JSON.stringify(ev.args)));
                               else approvalCard(ev); break;
     case "approval": card(ev.approved ? "ok" : "no", ev.approved ? `✓ approved · ${esc(ev.name)}` : `✗ rejected · ${esc(ev.name)}`,
@@ -150,13 +208,16 @@ function render(ev, replay) {
     case "tool_result": card("tr", `→ result · ${esc(ev.name)}`, esc(ev.result)); break;
     case "tool_error": card("te", `✗ error · ${esc(ev.name)}`, esc(ev.error)); break;
     case "final": card("final", "✅ final answer", esc(ev.answer)); break;
-    case "halted": card("halt", "⛔ halted", esc(ev.reason)); break;
+    case "halted": card("halt", ev.budget_exceeded ? "💰 stopped by budget" : "⛔ halted", esc(ev.reason)); break;
   }
 }
 function show(view) {
-  $("view-run").hidden = view !== "run"; $("view-hist").hidden = view !== "hist";
-  $("tab-run").classList.toggle("on", view === "run"); $("tab-hist").classList.toggle("on", view === "hist");
+  for (const v of ["run", "hist", "usage"]) {
+    $("view-" + v).hidden = view !== v;
+    $("tab-" + v).classList.toggle("on", view === v);
+  }
   if (view === "hist") loadRuns();
+  if (view === "usage") loadUsage();
 }
 
 async function loadRuns() {
@@ -167,7 +228,7 @@ async function loadRuns() {
     d.className = "event run";
     d.innerHTML = `<span class="st ${esc(r.status)}">${esc(r.status)}</span>
       <span class="t">${esc(r.task)}</span>
-      <span class="meta">${r.iterations} tools · ${r.approvals} decisions · ${esc(new Date(r.created_at).toLocaleString())}</span>`;
+      <span class="meta">${r.iterations} tools · ${r.approvals} decisions · ${num(r.total_tokens)} tok${r.usage_estimated ? "*" : ""}${r.cost_usd != null ? " · " + usd(r.cost_usd) : ""} · ${esc(new Date(r.created_at).toLocaleString())}</span>`;
     d.onclick = () => replay(r.id);
     $("runs").appendChild(d);
   }
@@ -177,10 +238,36 @@ async function replay(id) {
   const r = await (await fetch(`/api/runs/${id}`)).json();
   show("run");
   $("feed").innerHTML = "";
+  $("meter").style.display = "none";
   card("task", `▸ TASK · replay of run ${esc(id.slice(0, 8))}`, esc(r.task));
   for (const ev of r.trace) render(ev, true);
 }
 
+async function loadUsage() {
+  const u = await (await fetch(`/api/usage?days=${$("udays").value}`)).json();
+  const stat = (k, v) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  const notes = [];
+  if (u.estimated) notes.push("Includes runs on the keyless mock model, whose token counts are estimates (about 4 characters per token).");
+  if (u.cost_usd == null) notes.push("Cost is unknown: set PRICE_INPUT_PER_MTOK and PRICE_OUTPUT_PER_MTOK from your provider's pricing page.");
+  else if (u.unpriced_runs) notes.push(`${u.unpriced_runs} run(s) had no prices set and are not in the dollar total.`);
+  const max = Math.max(1, ...u.by_day.map(d => d.tokens));
+  $("usage").innerHTML =
+    `<div class="stats">${stat("Runs", num(u.runs))}${stat("Tokens", num(u.total_tokens))}${stat("Avg per run", num(u.avg_tokens_per_run))}${stat("Cost", usd(u.cost_usd))}${stat("Stopped by budget", num(u.over_budget_runs))}</div>`
+    + notes.map(n => `<p class="note">${esc(n)}</p>`).join("")
+    + (u.by_day.length > 1 ? `<div class="meta">tokens per day</div><div class="days">${u.by_day.map(d => `<div title="${esc(d.day)}: ${num(d.tokens)} tokens" style="height:${Math.round(d.tokens / max * 100)}%"></div>`).join("")}</div>` : "")
+    + `<div class="meta" style="margin-bottom:8px">most expensive runs</div><div id="toprun"></div>`;
+  if (!u.top_runs.length) $("toprun").innerHTML = `<div class="meta">No runs in this period.</div>`;
+  for (const r of u.top_runs) {
+    const d = document.createElement("div");
+    d.className = "event run";
+    d.innerHTML = `<span class="st ${esc(r.status)}">${esc(r.status)}</span><span class="t">${esc(r.task)}</span>
+      <span class="meta">${num(r.total_tokens)} tok${r.cost_usd != null ? " · " + usd(r.cost_usd) : ""}</span>`;
+    d.onclick = () => replay(r.id);
+    $("toprun").appendChild(d);
+  }
+}
+$("udays").onchange = loadUsage;
+$("tab-usage").onclick = () => show("usage");
 $("tab-run").onclick = () => show("run");
 $("tab-hist").onclick = () => show("hist");
 $("go").onclick = run;
