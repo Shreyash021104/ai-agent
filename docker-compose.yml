@@ -1,0 +1,44 @@
+# One command, no API key:   docker compose up --build
+# Then open http://127.0.0.1:8095
+#
+# Optional settings are read from your shell or a .env file next to this file,
+# for example GROQ_API_KEY (real model), MAX_TOKENS_PER_RUN (budget cap) or
+# PRICE_INPUT_PER_MTOK / PRICE_OUTPUT_PER_MTOK (to see dollar costs).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent        # local-only database, not published to the host
+      POSTGRES_DB: agentdb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agentdb"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://agent:agent@db:5432/agentdb
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      REQUIRE_APPROVAL: ${REQUIRE_APPROVAL:-}
+      MAX_TOKENS_PER_RUN: ${MAX_TOKENS_PER_RUN:-0}
+      MAX_COST_PER_RUN_USD: ${MAX_COST_PER_RUN_USD:-}
+      PRICE_INPUT_PER_MTOK: ${PRICE_INPUT_PER_MTOK:-}
+      PRICE_OUTPUT_PER_MTOK: ${PRICE_OUTPUT_PER_MTOK:-}
+    # The API has no login, so it is published on localhost only.
+    ports:
+      - "127.0.0.1:8095:8095"
+    volumes:
+      - workspace:/data/workspace
+
+volumes:
+  pgdata:
+  workspace:
