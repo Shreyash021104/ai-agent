@@ -23,6 +23,11 @@ def default_demo_plan(messages: list[dict]) -> dict:
     if any("rejected by human" in c for c in tool_msgs[2:]):
         return {"content": "I computed 1+…+100 = 5050 (via the code tool), but you "
                            "declined the write, so nothing was saved to summary.txt."}
+    edit = next((c for c in tool_msgs[2:] if "edited the arguments" in c), None)
+    if edit:
+        ran_with = edit.split("the call ran with ", 1)[1].split("]", 1)[0]
+        return {"content": "I computed 1+…+100 = 5050 (via the code tool). You edited my "
+                           f"write before approving it, so it ran with {ran_with}."}
     recalled = any("Relevant memories" in (m.get("content") or "")
                    for m in messages if m.get("role") == "system")
     extra = " I also recalled context from an earlier session." if recalled else ""

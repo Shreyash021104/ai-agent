@@ -3,11 +3,15 @@
     python -m app api                 # HTTP API + chat UI
     python -m app run "your task"     # run the agent once in the terminal
     python -m app run --approve "..." # ask y/n before each side-effecting tool
+    python -m app run --approve --session work "..."
+                                      # y / n / a (always allow in this session) / e (edit args)
     python -m app run --max-tokens 20000 --max-cost 0.05 "..."
                                       # stop the run if it goes over budget
     python -m app history [N]         # list the last N runs (default 10)
     python -m app usage [DAYS]        # tokens and cost over the last DAYS (default 30)
     python -m app show RUN_ID         # print one saved run's full trace
+    python -m app rules [SESSION]     # tools that run without asking ("always allow")
+    python -m app rules revoke SESSION TOOL
     python -m app sandbox             # where run_code runs, and what code can do there
     python -m app migrate             # create schema
 """
@@ -49,16 +53,42 @@ def _pop_opt(args: list[str], name: str, cast):
     return None
 
 
-def _terminal_approver(run_id: str, call_id: str, name: str, args: dict):
-    from .agent import Decision
-    print(f"  ? approve {name}({args})? [y/N/reason to reject] ", end="", flush=True)
+def _ask(prompt: str) -> str:
+    print(prompt, end="", flush=True)
     try:
-        ans = input().strip()
+        return input().strip()
     except EOFError:
-        ans = ""
-    if ans.lower() in ("y", "yes"):
-        return Decision(True)
-    return Decision(False, "" if ans.lower() in ("", "n", "no") else ans)
+        return ""
+
+
+def _terminal_approver(run_id: str, call_id: str, name: str, args: dict):
+    """y = run once, a = always allow this tool in this session, e = edit the
+    arguments (as JSON) then run, anything else = reject (text = the reason)."""
+    import json
+    from .agent import Decision, always_allow_blocker
+    blocked = always_allow_blocker(name)
+    opts = "y/N/e" + ("" if blocked else "/a")
+    while True:
+        ans = _ask(f"  ? approve {name}({json.dumps(args)})? [{opts}/reason to reject] ")
+        low = ans.lower()
+        if low in ("y", "yes"):
+            return Decision(True)
+        if low in ("a", "always"):
+            if blocked:
+                print(f"     can't always allow: {blocked}", flush=True)
+                continue
+            return Decision(True, always=True)
+        if low in ("e", "edit"):
+            raw = _ask("    new arguments as JSON (empty = cancel): ")
+            if not raw:
+                continue
+            try:
+                new = json.loads(raw)
+            except ValueError as e:
+                print(f"     not valid JSON: {e}", flush=True)
+                continue
+            return Decision(True, args=new)
+        return Decision(False, "" if low in ("", "n", "no") else ans)
 
 
 def main() -> None:
@@ -84,17 +114,27 @@ def main() -> None:
         args = [a for a in args if a != "--approve"]
         max_tokens = _pop_opt(args, "--max-tokens", int)
         max_cost = _pop_opt(args, "--max-cost", float)
+        session = _pop_opt(args, "--session", str)
         task = " ".join(args) or "compute 1+...+100 and save it to a file"
         store = Store(cfg.database_url); store.migrate()
         agent = Agent(store, default_llm())
         kw = {"require_approval": ["*"], "approver": _terminal_approver} if approve else {}
         kw["budget"] = Budget.resolve(max_tokens, max_cost)
-        for ev in agent.run(task, **kw):
+        for ev in agent.run(task, session, **kw):
             t = ev["type"]
             if t == "start":
                 print(f"  run {ev['run_id']}", flush=True)
             elif t == "approval":
-                verdict = "approved" if ev["approved"] else f"rejected {ev['reason']}".strip()
+                if ev.get("auto"):
+                    verdict = f"auto-approved ({ev['reason']})"
+                elif ev["approved"]:
+                    verdict = "approved" + (f" with edited args {ev['args']}" if ev.get("edited") else "")
+                    if ev.get("always"):
+                        verdict += "; always allowed in this session from now on"
+                    if ev.get("always_refused"):
+                        verdict += f" (not always: {ev['always_refused']})"
+                else:
+                    verdict = f"rejected {ev['reason']}".strip()
                 print(f"     ⚖ {verdict}", flush=True)
             elif t == "tool_call":
                 print(f"  🔧 {ev['name']}({ev['args']})", flush=True)
@@ -140,6 +180,20 @@ def main() -> None:
             print(f"  {u['over_budget_runs']} run(s) were stopped by a budget")
         for r in u["top_runs"]:
             print(f"  top: {r['total_tokens']:>8,} tok  {r['status']:<11} {r['task'][:60]}")
+    elif cmd == "rules":
+        from .db import Store
+        store = Store(cfg.database_url); store.migrate()
+        rest = sys.argv[2:]
+        if rest[:1] == ["revoke"]:
+            if len(rest) != 3:
+                store.close(); sys.exit("usage: python -m app rules revoke SESSION TOOL")
+            ok = store.delete_rule(rest[1], rest[2]); store.close()
+            print("revoked" if ok else "no such rule"); sys.exit(0 if ok else 1)
+        rules = store.list_rules(rest[0] if rest else None); store.close()
+        if not rules:
+            print("no 'always allow' rules: every gated tool call asks first")
+        for r in rules:
+            print(f"{r['created_at']:%Y-%m-%d %H:%M}  session={r['session']}  tool={r['tool']}")
     elif cmd == "sandbox":
         from .sandbox import SandboxError, get_sandbox, self_check
         try:

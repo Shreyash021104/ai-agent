@@ -46,6 +46,16 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS input_tokens    int NOT NULL DEFAULT 0
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS output_tokens   int NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS cost_usd        numeric(12, 6);
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS usage_estimated boolean NOT NULL DEFAULT false;
+
+-- "Always allow this tool in this session" (added in 1.3.0). One row per
+-- (session, tool); deleting the row revokes it.
+CREATE TABLE IF NOT EXISTS approval_rules (
+  session        text NOT NULL,
+  tool           text NOT NULL,
+  created_by_run uuid,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (session, tool)
+);
 """
 
 
@@ -127,6 +137,33 @@ class Store:
             if session:
                 return conn.execute(q.format(where="WHERE session=%s"), (session, limit)).fetchall()
             return conn.execute(q.format(where=""), (limit,)).fetchall()
+
+    # ── Approval rules ("always allow this tool in this session") ──────────
+    def add_rule(self, session: str, tool: str, run_id: str | None = None) -> dict:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                """INSERT INTO approval_rules (session, tool, created_by_run) VALUES (%s,%s,%s)
+                   ON CONFLICT (session, tool) DO UPDATE SET created_at = approval_rules.created_at
+                   RETURNING session, tool, created_by_run, created_at""",
+                (session, tool, run_id)).fetchone()
+
+    def is_always_allowed(self, session: str, tool: str) -> bool:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT 1 FROM approval_rules WHERE session=%s AND tool=%s",
+                                (session, tool)).fetchone() is not None
+
+    def list_rules(self, session: str | None = None) -> list[dict]:
+        q = "SELECT session, tool, created_by_run, created_at FROM approval_rules {w} ORDER BY created_at"
+        with self.pool.connection() as conn:
+            if session is not None:
+                return conn.execute(q.format(w="WHERE session=%s"), (session,)).fetchall()
+            return conn.execute(q.format(w="")).fetchall()
+
+    def delete_rule(self, session: str, tool: str) -> bool:
+        with self.pool.connection() as conn:
+            cur = conn.execute("DELETE FROM approval_rules WHERE session=%s AND tool=%s",
+                               (session, tool))
+            return cur.rowcount > 0
 
     def usage_summary(self, days: int = 30, session: str | None = None) -> dict:
         """Totals over the last `days` days: what the agent has cost you.

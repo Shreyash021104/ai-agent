@@ -30,6 +30,13 @@
   .appr .actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;}
   .appr .actions input{flex:1;min-width:160px;padding:8px 10px;font-size:12px;}
   .appr .actions button{padding:8px 14px;font-size:12px;} .btn-no{background:#3a2328;color:var(--red);}
+  .appr textarea{width:100%;margin-top:8px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:12px/1.5 ui-monospace,monospace;resize:vertical;}
+  .appr textarea.changed{border-color:var(--blue);} .appr .err{color:var(--red);font-size:12px;margin-top:6px;}
+  .appr .always{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;margin-top:8px;}
+  .appr .always input{flex:none;} .appr .always.off{opacity:.55;}
+  .rules{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:-6px 0 16px;}
+  .rule{font-family:ui-monospace,monospace;font-size:11px;border:1px solid rgba(110,231,183,.4);color:var(--green);border-radius:999px;padding:2px 4px 2px 10px;}
+  .rule button{background:none;color:var(--muted);padding:0 6px;font-size:12px;} .rule button:hover{color:var(--red);}
   .ok .h{color:var(--green);} .no .h{color:var(--red);}
   .opts{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin:-8px 0 16px;}
   .tabs{display:flex;gap:6px;margin-bottom:16px;}
@@ -84,6 +91,9 @@
   </div>
   <label class="opts"><input type="checkbox" id="approve" checked style="flex:none" />
     Ask me before side-effecting tools run (<span id="se">run_code, write_file</span>)</label>
+  <div class="budget">Session:
+    <input id="session" maxlength="200" value="default" title="Runs in the same session share 'always allow' rules." />
+    <span class="rules" id="rules" style="margin:0"></span></div>
   <div class="budget">Budget for this run:
     <input id="maxtok" type="number" min="0" step="1000" placeholder="max tokens" title="Stop the run once it has used this many tokens. Empty = server default, 0 = no cap." />
     <input id="maxcost" type="number" min="0" step="0.01" placeholder="max $" title="Stop the run once it has cost this many US dollars. Needs prices to be set on the server." />
@@ -112,11 +122,30 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const esc = (s) => (s==null?"":String(s)).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const esc = (s) => (s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 const num = (n) => Number(n||0).toLocaleString();
 const usd = (n) => n == null ? "unknown" : "$" + Number(n).toFixed(n < 1 ? 4 : 2);
 let CFG = {};
+try { const s = localStorage.getItem("loop.session"); if (s) document.getElementById("session").value = s; } catch (e) {}
+const sessionName = () => $("session").value.trim() || "default";
+async function loadRules() {
+  let rules = [];
+  try { rules = await (await fetch(`/api/approval-rules?session=${encodeURIComponent(sessionName())}`)).json(); } catch (e) {}
+  $("rules").innerHTML = rules.length ? "always allowed here:" : "every gated tool asks first";
+  for (const r of rules) {
+    const s = document.createElement("span");
+    s.className = "rule";
+    s.innerHTML = `${esc(r.tool)}<button title="Revoke: ask again next time">✕</button>`;
+    s.querySelector("button").onclick = async () => {
+      await fetch(`/api/approval-rules?session=${encodeURIComponent(r.session)}&tool=${encodeURIComponent(r.tool)}`, {method:"DELETE"});
+      loadRules();
+    };
+    $("rules").appendChild(s);
+  }
+}
+$("session").onchange = () => { try { localStorage.setItem("loop.session", sessionName()); } catch (e) {} loadRules(); };
+loadRules();
 fetch("/api/config").then(r=>r.json()).then(c=>{
   CFG = c;
   $("mode").textContent = `LLM: ${c.model || c.llm} · breaker@${c.circuit_breaker_threshold}`;
@@ -163,7 +192,7 @@ async function run() {
   $("feed").innerHTML = "";
   card("task", "▸ TASK", esc(task));
 
-  const body = {task, require_approval: $("approve").checked ? ["*"] : []};
+  const body = {task, session: sessionName(), require_approval: $("approve").checked ? ["*"] : []};
   if ($("maxtok").value !== "") body.max_tokens = parseInt($("maxtok").value, 10);
   if ($("maxcost").value !== "" && !$("maxcost").disabled) body.max_cost_usd = parseFloat($("maxcost").value);
   $("meter").style.display = "none";
@@ -188,26 +217,51 @@ async function run() {
   $("go").disabled = false;
 }
 
-async function decide(callId, approved, box) {
-  const reason = box.querySelector("input").value;
+async function decide(ev, approved, box) {
+  const err = box.querySelector(".err");
+  err.textContent = "";
+  const body = {approved, reason: box.querySelector(".reason").value};
+  if (approved) {
+    const ta = box.querySelector("textarea");
+    if (ta.value.trim() !== ta.dataset.orig.trim()) {
+      try { body.args = JSON.parse(ta.value); }
+      catch (e) { err.textContent = "The arguments are not valid JSON: " + e.message; return; }
+    }
+    body.always = box.querySelector(".always input").checked;
+  }
   box.querySelectorAll("button").forEach(b => b.disabled = true);
-  const r = await fetch(`/api/runs/${runId}/approvals/${encodeURIComponent(callId)}`, {
-    method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify({approved, reason})});
-  if (!r.ok) box.querySelector(".actions").textContent = "Too late: this request already timed out or was decided.";
-  else box.querySelector(".actions").remove();
+  const r = await fetch(`/api/runs/${runId}/approvals/${encodeURIComponent(ev.call_id)}`, {
+    method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify(body)});
+  if (r.ok) { box.querySelector(".editor").remove(); if (body.always) loadRules(); return; }
+  if (r.status === 404) { box.querySelector(".editor").textContent = "Too late: this request already timed out or was decided."; return; }
+  // 400 / 409: the call is still waiting, so let the reviewer fix it and try again.
+  let msg = r.statusText;
+  try { msg = (await r.json()).detail || msg; } catch (e) {}
+  err.textContent = msg;
+  box.querySelectorAll("button").forEach(b => b.disabled = false);
 }
 
 function approvalCard(ev) {
-  card("appr", `⚖ approval needed · ${esc(ev.name)}`, esc(JSON.stringify(ev.args, null, 2)));
+  card("appr", `⚖ approval needed · ${esc(ev.name)}`, ev.note ? esc(ev.note) : "");
   const box = $("feed").lastChild;
-  const a = document.createElement("div");
-  a.className = "actions";
-  a.innerHTML = `<input placeholder="Reason (optional, shown to the agent if you reject)" />
-                 <button class="btn-ok">Approve</button><button class="btn-no">Reject</button>`;
-  box.appendChild(a);
-  a.querySelector(".btn-ok").onclick = () => decide(ev.call_id, true, box);
-  a.querySelector(".btn-no").onclick = () => decide(ev.call_id, false, box);
-  a.querySelector(".btn-ok").focus();
+  const orig = JSON.stringify(ev.args, null, 2);
+  const blocked = ev.always_blocked;
+  const ed = document.createElement("div");
+  ed.className = "editor";
+  ed.innerHTML = `<textarea rows="${Math.min(14, orig.split("\n").length + 1)}" spellcheck="false" title="Edit the arguments before approving. The agent is told about the change."></textarea>
+    <label class="always ${blocked ? "off" : ""}" title="${esc(blocked || "Stop asking about this tool in this session. Revoke it next to the Session box.")}">
+      <input type="checkbox" ${blocked ? "disabled" : ""} /> Always allow <b>${esc(ev.name)}</b> in session <b>${esc(ev.session || sessionName())}</b>${blocked ? " · not available: " + esc(blocked) : ""}</label>
+    <div class="actions"><input class="reason" placeholder="Reason (optional, shown to the agent if you reject)" />
+      <button class="btn-ok">Approve</button><button class="btn-no">Reject</button></div>
+    <div class="err"></div>`;
+  box.appendChild(ed);
+  const ta = ed.querySelector("textarea");
+  ta.value = orig; ta.dataset.orig = orig;
+  const ok = ed.querySelector(".btn-ok");
+  ta.oninput = () => { const ch = ta.value.trim() !== orig.trim(); ta.classList.toggle("changed", ch); ok.textContent = ch ? "Approve edited call" : "Approve"; };
+  ok.onclick = () => decide(ev, true, box);
+  ed.querySelector(".btn-no").onclick = () => decide(ev, false, box);
+  ok.focus();
 }
 
 let lastBudget = null;
@@ -217,8 +271,15 @@ function render(ev, replay) {
     case "usage": meter(ev, ev.budget || lastBudget); break;
     case "approval_required": if (replay) card("appr", `⚖ approval needed · ${esc(ev.name)}`, esc(JSON.stringify(ev.args)));
                               else approvalCard(ev); break;
-    case "approval": card(ev.approved ? "ok" : "no", ev.approved ? `✓ approved · ${esc(ev.name)}` : `✗ rejected · ${esc(ev.name)}`,
-                          esc(ev.reason)); break;
+    case "approval": {
+      const head = ev.auto ? `✓ auto-approved · ${esc(ev.name)}`
+                 : ev.approved ? `✓ approved${ev.edited ? " with edits" : ""} · ${esc(ev.name)}` : `✗ rejected · ${esc(ev.name)}`;
+      const lines = [];
+      if (ev.reason) lines.push(esc(ev.reason));
+      if (ev.edited) lines.push("ran with: " + esc(JSON.stringify(ev.args)));
+      if (ev.always) lines.push(`${esc(ev.name)} is now always allowed in this session (revoke next to the Session box)`);
+      if (ev.always_refused) lines.push("not saved as 'always allow': " + esc(ev.always_refused));
+      card(ev.approved ? "ok" : "no", head, lines.join("\n")); break; }
     case "memory": card("mem", `🧠 recalled ${ev.recalled.length} memory(ies)`,
                          ev.recalled.map(m=>`• (${m.score}) ${esc(m.text)}`).join("\n")); break;
     case "tool_call": card("tc", `🔧 tool · ${esc(ev.name)}`, esc(JSON.stringify(ev.args))); break;

@@ -55,14 +55,27 @@ class ApprovalBroker:
             with self._lock:
                 self._pending.pop((run_id, call_id), None)
 
-    def decide(self, run_id: str, call_id: str, approved: bool, reason: str = "") -> bool:
+    def lookup(self, run_id: str, call_id: str) -> Optional[dict]:
+        """The undecided call waiting on (run_id, call_id), or None."""
+        with self._lock:
+            p = self._pending.get((run_id, call_id))
+            if p is None or p.decision is not None:
+                return None
+            return {"run_id": p.run_id, "call_id": p.call_id, "name": p.name, "args": p.args}
+
+    def decide(self, run_id: str, call_id: str, approved: bool, reason: str = "", *,
+               args: Optional[dict] = None, always: bool = False) -> bool:
         """Record a decision. Returns False if nothing is waiting on that call
-        (unknown id, already decided, or timed out)."""
+        (unknown id, already decided, or timed out). `args` replaces the call's
+        arguments (an edit; the agent validates it again), `always` asks the agent
+        to stop asking about this tool for the rest of the session."""
         with self._lock:
             p = self._pending.get((run_id, call_id))
             if p is None or p.decision is not None:
                 return False
-            p.decision = Decision(bool(approved), reason.strip()[:500])
+            p.decision = Decision(bool(approved), reason.strip()[:500],
+                                  args=args if approved else None,
+                                  always=bool(always and approved))
         p.event.set()
         return True
 

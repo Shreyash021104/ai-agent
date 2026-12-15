@@ -6,6 +6,12 @@ Approval mode: when a run asks for approval, the stream emits an
 POST /api/runs/{run_id}/approvals/{call_id}. Every run is saved, and
 GET /api/runs + GET /api/runs/{run_id} serve the history and full trace.
 
+Editing and "always allow": the approval POST may carry edited `args` (checked
+against the tool's schema; 400 if they do not fit) and `always: true` to stop
+asking about that tool for the rest of the session (409 for run_code while code
+is not isolated). GET /api/approval-rules lists the saved rules and
+DELETE /api/approval-rules?session=..&tool=.. revokes one.
+
 Cost control: every run reports tokens (and dollars, if prices are set) as it
 goes, can be given a token or dollar budget, and GET /api/usage sums it up.
 
@@ -29,13 +35,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .agent import Agent, resolve_approval_set
+from .agent import (DEFAULT_SESSION, MAX_EDITED_ARGS_CHARS, Agent, always_allow_blocker,
+                    resolve_approval_set)
 from .approvals import ApprovalBroker
 from .config import cfg
 from .db import Store
 from .llm import default_llm
 from .sandbox import SandboxError, get_sandbox, self_check
-from .tools import side_effect_tools
+from .tools import ToolError, side_effect_tools, validate_args
 from .usage import Budget, Prices
 
 PAGE = (Path(__file__).parent / "page.html").read_text()
@@ -99,6 +106,10 @@ class RunBody(BaseModel):
 class DecisionBody(BaseModel):
     approved: bool
     reason: str = Field(default="", max_length=500)
+    # Approve with these arguments instead of the ones the model proposed.
+    args: Optional[dict] = None
+    # Approve, and stop asking about this tool for the rest of the session.
+    always: bool = False
 
 
 def _check_uuid(run_id: str) -> str:
@@ -127,6 +138,10 @@ async def config():
             "prices": ({"input_per_mtok": prices.input_per_mtok,
                         "output_per_mtok": prices.output_per_mtok} if prices.known else None),
             "default_budget": Budget.resolve().as_dict(),
+            "default_session": DEFAULT_SESSION,
+            # Tools that cannot be "always allowed" right now, and why.
+            "always_allow_blocked": {t: r for t in side_effect_tools()
+                                     if (r := always_allow_blocker(t))},
             "sandbox": _sandbox_info()}
 
 
@@ -169,12 +184,51 @@ def run(body: RunBody):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+_GONE = "no pending approval for that run and call (already decided, timed out, or unknown)"
+
+
 @app.post("/api/runs/{run_id}/approvals/{call_id}")
 def decide(run_id: str, call_id: str, body: DecisionBody):
-    if not broker.decide(_check_uuid(run_id), call_id, body.approved, body.reason):
-        raise HTTPException(404, "no pending approval for that run and call "
-                                 "(already decided, timed out, or unknown)")
-    return {"ok": True, "approved": body.approved}
+    run_id = _check_uuid(run_id)
+    pending = broker.lookup(run_id, call_id)
+    if pending is None:
+        raise HTTPException(404, _GONE)
+    args = None
+    if body.args is not None:
+        if not body.approved:
+            raise HTTPException(400, "edited arguments only make sense when approving")
+        if len(json.dumps(body.args)) > MAX_EDITED_ARGS_CHARS:
+            raise HTTPException(400, f"edited arguments are larger than {MAX_EDITED_ARGS_CHARS} characters")
+        try:
+            args = validate_args(pending["name"], body.args)
+        except ToolError as e:
+            # The call is still waiting: the reviewer can fix the edit and try again.
+            raise HTTPException(400, f"edited arguments rejected: {e}")
+    if body.always:
+        if not body.approved:
+            raise HTTPException(400, "'always' can only be combined with an approval")
+        blocker = always_allow_blocker(pending["name"])
+        if blocker:
+            raise HTTPException(409, f"cannot always allow {pending['name']}: {blocker}")
+    if not broker.decide(run_id, call_id, body.approved, body.reason,
+                         args=args, always=body.always):
+        raise HTTPException(404, _GONE)
+    return {"ok": True, "approved": body.approved, "edited": args is not None and args != pending["args"],
+            "always": body.always}
+
+
+@app.get("/api/approval-rules")
+def approval_rules(session: Optional[str] = Query(None, max_length=200)):
+    """Tools that run without asking, per session ("always allow" decisions)."""
+    return jsonable_encoder(_store.list_rules(session))
+
+
+@app.delete("/api/approval-rules")
+def revoke_approval_rule(session: str = Query(..., max_length=200),
+                         tool: str = Query(..., max_length=100)):
+    if not _store.delete_rule(session, tool):
+        raise HTTPException(404, "no such rule")
+    return {"ok": True, "revoked": {"session": session, "tool": tool}}
 
 
 @app.get("/api/approvals")

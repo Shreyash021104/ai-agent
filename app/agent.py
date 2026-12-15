@@ -12,7 +12,12 @@ answer, or a guardrail stops it:
                        running any more tools
   • approval gate    — in approval mode, side-effecting tools (run_code,
                        write_file) wait for a human "approve" or "reject" before
-                       they run; a rejection is fed back to the model as data
+                       they run; a rejection is fed back to the model as data.
+                       The human may also edit the arguments before approving
+                       (checked against the tool's schema, and the model is told),
+                       or "always allow" a tool for the rest of the session
+                       (saved as a rule you can revoke; refused for run_code while
+                       code is not isolated)
 At the end the outcome is written to long-term memory for future runs to recall,
 and the whole run (status, trace, answer) is saved to the run log so it can be
 inspected and replayed later.
@@ -26,7 +31,8 @@ from typing import Callable, Iterable, Iterator, Optional
 from .config import cfg
 from .db import Store
 from .llm import LLM, Assistant
-from .tools import TOOLS, ToolError, side_effect_tools, tool_specs
+from .sandbox import SandboxError, get_sandbox
+from .tools import TOOLS, ToolError, side_effect_tools, tool_specs, validate_args
 from .usage import Budget, Prices, RunUsage
 
 
@@ -34,6 +40,32 @@ from .usage import Budget, Prices, RunUsage
 class Decision:
     approved: bool
     reason: str = ""
+    # Replacement arguments chosen by the reviewer (None = run as proposed).
+    args: Optional[dict] = None
+    # Stop asking about this tool for the rest of the session.
+    always: bool = False
+
+
+DEFAULT_SESSION = "default"
+MAX_EDITED_ARGS_CHARS = 20_000
+
+
+def always_allow_blocker(tool_name: str) -> Optional[str]:
+    """Why "always allow" must not be used for this tool right now, or None.
+
+    run_code executes model-written code. Waving it through without a look is
+    only reasonable when that code is contained, so it is refused while the
+    sandbox is not isolated (SANDBOX=process, the default outside docker compose)."""
+    if tool_name != "run_code":
+        return None
+    try:
+        sb = get_sandbox()
+    except SandboxError as e:
+        return f"the code sandbox is misconfigured ({e})"
+    if not sb.isolated:
+        return ("run_code is not isolated (SANDBOX=process), so each call must be approved; "
+                "use SANDBOX=docker or docker compose to allow it for the whole session")
+    return None
 
 
 # approver(run_id, call_id, tool_name, args) -> Decision. It may block (for
@@ -87,6 +119,7 @@ class Agent:
         no approver is given, the call is rejected (fail closed, never open).
         budget: per-run token / dollar caps (None = server settings)."""
         gated = resolve_approval_set(require_approval)
+        session = session or DEFAULT_SESSION
         budget = budget if budget is not None else Budget.resolve()
         usage = RunUsage(prices=Prices.from_config())
         run_id = self.store.start_run(task, session)
@@ -161,19 +194,62 @@ class Agent:
                             "iteration": iteration, "call_id": tc.id})
                 tool = TOOLS.get(tc.name)
 
+                call_args = tc.arguments
+                edited = False
+
                 # Approval gate: ask a human before a gated tool touches anything.
                 if tool is not None and tc.name in gated:
-                    yield emit({"type": "approval_required", "run_id": run_id,
-                                "call_id": tc.id, "name": tc.name, "args": tc.arguments})
-                    if approver is None:
-                        decision = Decision(False, "approval required but no approver is available")
-                    else:
-                        try:
-                            decision = approver(run_id, tc.id, tc.name, tc.arguments)
-                        except Exception as e:  # noqa: BLE001 - a broken approver must fail closed
-                            decision = Decision(False, f"approver error: {e}")
-                    yield emit({"type": "approval", "call_id": tc.id, "name": tc.name,
-                                "approved": decision.approved, "reason": decision.reason})
+                    rule_note, auto = None, False
+                    if self.store.is_always_allowed(session, tc.name):
+                        # A saved rule only counts if it would still be allowed today
+                        # (e.g. run_code rules stop applying if the sandbox is turned off).
+                        blocker = always_allow_blocker(tc.name)
+                        if blocker is None:
+                            auto = True
+                            decision = Decision(True)
+                            yield emit({"type": "approval", "call_id": tc.id, "name": tc.name,
+                                        "approved": True, "auto": True,
+                                        "reason": f"always allowed in session {session!r}"})
+                        else:
+                            rule_note = f"saved 'always allow' rule ignored: {blocker}"
+                    if not auto:
+                        ev = {"type": "approval_required", "run_id": run_id, "session": session,
+                              "call_id": tc.id, "name": tc.name, "args": tc.arguments,
+                              "always_blocked": always_allow_blocker(tc.name)}
+                        if rule_note:
+                            ev["note"] = rule_note
+                        yield emit(ev)
+                        if approver is None:
+                            decision = Decision(False, "approval required but no approver is available")
+                        else:
+                            try:
+                                decision = approver(run_id, tc.id, tc.name, tc.arguments)
+                            except Exception as e:  # noqa: BLE001 - a broken approver must fail closed
+                                decision = Decision(False, f"approver error: {e}")
+                        extra: dict = {}
+                        # An edit is re-checked here too (the CLI and API both land here):
+                        # it must fit the tool's schema, or the call is not run at all.
+                        if decision.approved and decision.args is not None:
+                            try:
+                                if len(json.dumps(decision.args)) > MAX_EDITED_ARGS_CHARS:
+                                    raise ToolError(f"larger than {MAX_EDITED_ARGS_CHARS} characters")
+                                new_args = validate_args(tc.name, decision.args)
+                            except (ToolError, TypeError, ValueError) as e:
+                                decision = Decision(False, f"edited arguments were invalid: {e}")
+                            else:
+                                if new_args != tc.arguments:
+                                    call_args, edited = new_args, True
+                                    extra.update(edited=True, args=call_args)
+                        if decision.approved and decision.always:
+                            blocker = always_allow_blocker(tc.name)
+                            if blocker:
+                                extra["always_refused"] = blocker
+                            else:
+                                self.store.add_rule(session, tc.name, run_id)
+                                extra["always"] = True
+                        yield emit({"type": "approval", "call_id": tc.id, "name": tc.name,
+                                    "approved": decision.approved, "reason": decision.reason,
+                                    **extra})
                     if not decision.approved:
                         # A human "no" is guidance, not a tool failure: feed it back so the
                         # model can change course, and do NOT count it toward the breaker.
@@ -188,12 +264,16 @@ class Agent:
                     result, ok = f"error: unknown tool {tc.name!r}", False
                 else:
                     try:
-                        result, ok = tool.fn(tc.arguments), True
+                        result, ok = tool.fn(call_args), True
                     except ToolError as e:
                         result, ok = f"error: {e}", False
                     except Exception as e:  # noqa: BLE001 - never let a tool crash the loop
                         result, ok = f"error: {type(e).__name__}: {e}", False
 
+                if edited:
+                    # Tell the model, or it will reason about arguments that never ran.
+                    result = (f"[note: a human reviewer edited the arguments before running; "
+                              f"the call ran with {json.dumps(call_args)}]\n{result}")
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": str(result)})
 
                 if ok:
