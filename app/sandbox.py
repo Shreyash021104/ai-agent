@@ -180,8 +180,9 @@ class DockerSandbox(Sandbox):
             proc = subprocess.run(self.command(name), input=code, capture_output=True,
                                   text=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
-            # Killing the docker CLI does not stop the container; kill it by name.
-            subprocess.run([self.docker_bin, "kill", name], capture_output=True, timeout=15)
+            # Killing the docker CLI does not stop the container; remove it by
+            # name (rm -f kills and removes in one step, so nothing is left).
+            subprocess.run([self.docker_bin, "rm", "-f", name], capture_output=True, timeout=30)
             return ExecResult(_text(e.stdout), _text(e.stderr), -1, timed_out=True)
         # 125 = docker itself failed (no daemon, image missing, bad flag).
         if proc.returncode == 125:

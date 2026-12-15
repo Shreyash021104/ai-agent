@@ -85,8 +85,13 @@ def test_docker_sandbox_is_isolated_for_real(tmp_path):
     # A runaway snippet is stopped and its container removed.
     res = sb.run("import time; time.sleep(60)", 3)
     assert res.timed_out
-    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=loop-sbx-"],
-                          capture_output=True, text=True).stdout.strip()
+    import time
+    for _ in range(20):  # removal can take a moment to show up in `docker ps`
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=loop-sbx-"],
+                              capture_output=True, text=True).stdout.strip()
+        if not left:
+            break
+        time.sleep(0.5)
     assert left == ""
 
 
