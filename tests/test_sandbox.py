@@ -81,7 +81,7 @@ def test_docker_sandbox_is_isolated_for_real(tmp_path):
     assert sb.run("print(6 * 7)", 60).stdout.strip() == "42"
     r = self_check(sb, timeout=60)
     assert r["error"] is None, r
-    assert r["ok"], r["checks"]
+    assert r["ok"], [c for c in r["checks"] if not c["ok"]]
     # A runaway snippet is stopped and its container removed.
     res = sb.run("import time; time.sleep(60)", 3)
     assert res.timed_out

@@ -253,7 +253,11 @@ try:
 except Exception as e:
     out["dns"] = type(e).__name__
 words = ("KEY", "TOKEN", "SECRET", "PASSWORD", "DATABASE_URL")
-out["secret_env"] = sorted(k for k in os.environ if any(w in k.upper() for w in words))
+# GPG_KEY is set by the official python image: the public fingerprint used to
+# verify the Python download, not a secret.
+public = {"GPG_KEY"}
+out["secret_env"] = sorted(k for k in os.environ
+                           if k not in public and any(w in k.upper() for w in words))
 name = ".loop-probe-" + uuid.uuid4().hex[:8]
 def can_write(d):
     p = os.path.join(d, name)
