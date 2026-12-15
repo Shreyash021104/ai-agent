@@ -30,6 +30,14 @@ community asks.
 - `python -m app sandbox` runs a probe inside the sandbox. On the old default (plain subprocess)
   it reported honestly that code could reach the internet and write outside the workspace.
 - 64 automated tests, including one that starts a real container.
+- Since 1.3.0 (verified 2026-12-16): before a gated call runs you can edit its arguments as JSON.
+  The edit is checked against the tool's schema and the model is told the call ran with your
+  arguments. In a real run, redirecting the demo's write from `summary.txt` to `report.txt`
+  made the keyless model's final answer report the edit instead of claiming `summary.txt`.
+- "Always allow this tool in this session" is saved per session and revocable. It is refused
+  for `run_code` while the sandbox is not isolated (HTTP 409), and a saved `run_code` rule is
+  ignored if isolation is turned off later.
+- 80 automated tests.
 
 ## Angle
 

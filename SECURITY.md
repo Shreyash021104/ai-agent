@@ -35,6 +35,16 @@ What the project does today:
 - **Approval mode** can require a human "yes" before any side-effecting tool
   runs. It fails closed: no approver, an approver error, or a timeout all count
   as "rejected".
+  - Edited arguments are validated against the tool's schema on the server (and
+    again inside the agent loop) and capped at 20,000 characters; an edit can
+    not switch the tool being called. The model is told the arguments changed.
+  - "Always allow" rules are scoped to one session, stored in Postgres
+    (`approval_rules`), listed and revocable in the UI, API and CLI, and every
+    auto-approved call is still recorded in the run's trace.
+  - "Always allow" is refused for `run_code` unless the sandbox is isolated,
+    and a saved `run_code` rule is ignored if isolation is later turned off.
+  - Because the API has no login, anyone who can reach it can create or revoke
+    rules. Keep it on localhost until API token auth lands (roadmap).
 - The API binds to `127.0.0.1` by default and has **no authentication**.
 
 What it does not do yet (do not rely on it for these):

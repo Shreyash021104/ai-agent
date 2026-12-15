@@ -100,21 +100,50 @@ Honest limits:
 An agent that can run code and write files should not do it behind your back.
 Tick **"Ask me before side-effecting tools run"** in the UI (on by default) and the
 agent stops before every `run_code` or `write_file` call, shows you the exact
-arguments, and waits. **Approve** and it runs. **Reject** (optionally with a reason)
-and the call never executes; the reason goes back to the model so it can change
-course. Every run, including who approved what, is saved and shown in the
-**History** tab, where you can replay its full trace.
+arguments, and waits. You then have four choices:
+
+- **Approve** and it runs as proposed.
+- **Edit, then approve.** The arguments are an editable JSON box. Fix the file name,
+  trim the code, then click **Approve edited call**. The edit is checked against the
+  tool's schema (no unknown keys, required keys present, right types), and the
+  model is told the call ran with your arguments, so it does not reason about
+  something that never happened.
+- **Always allow this tool in this session.** Tick the box and that tool stops
+  asking for every later run in the same session (the **Session** box, `default`
+  unless you change it). Rules show up as chips next to the Session box; click ✕
+  to revoke. Auto-approved calls are still written to the trace.
+- **Reject** (optionally with a reason). The call never executes; the reason goes
+  back to the model so it can change course.
+
+Every run, including who approved what, is saved and shown in the **History** tab,
+where you can replay its full trace.
 
 <p align="center">
-  <img src="docs/approval.png" alt="The agent paused before a write_file call, showing the arguments with Approve and Reject buttons" width="80%" />
+  <img src="docs/approval.png" alt="The agent paused before a write_file call; the arguments were edited in a JSON box and 'Always allow write_file in session demo' is ticked" width="80%" />
   <br>
-  <em>Real screenshot of the keyless mock mode: run_code was approved, write_file is waiting for a decision.</em>
+  <em>Real screenshot (keyless mock mode): the write was redirected to report.txt and write_file is about to be always allowed in this session.</em>
 </p>
+
+<p align="center">
+  <img src="docs/always-allow.png" alt="After approving: 'approved with edits', the tool result notes the edit, and a write_file rule chip appears next to Session" width="80%" />
+  <br>
+  <em>The same run afterwards: the trace shows what actually ran, and the rule chip can be revoked with one click.</em>
+</p>
+
+**"Always allow" is refused for `run_code` while code is not isolated.** With the
+default `SANDBOX=process`, model-written code can reach your network and disk, so
+waving it through unseen is not offered (the checkbox is disabled and the API
+answers 409). Under `docker compose up` or `SANDBOX=docker` it works. A rule saved
+while isolated is ignored, and you are asked again, if you later run without isolation.
 
 The same works in the terminal and over HTTP:
 
 ```bash
-python -m app run --approve "Compute the sum of 1..100 and save it to a file"   # y/N per call
+python -m app run --approve "Compute the sum of 1..100 and save it to a file"
+#   y = approve, e = edit the arguments (JSON), a = always allow in this session, n = reject
+python -m app run --approve --session work "..."   # rules are per session
+python -m app rules            # list "always allow" rules
+python -m app rules revoke work write_file
 python -m app history          # last 10 runs: status, tool count, id, task
 python -m app show RUN_ID      # one run's full saved trace as JSON
 ```
@@ -122,7 +151,9 @@ python -m app show RUN_ID      # one run's full saved trace as JSON
 | Endpoint | What it does |
 |---|---|
 | `POST /run` with `"require_approval": ["*"]` | stream a run; gated calls emit `approval_required` and wait |
-| `POST /api/runs/{run_id}/approvals/{call_id}` | `{"approved": false, "reason": "..."}` decides a waiting call |
+| `POST /api/runs/{run_id}/approvals/{call_id}` | `{"approved": false, "reason": "..."}` decides a waiting call; add `"args": {...}` to approve edited arguments (400 if they do not fit the tool) and `"always": true` to always allow that tool in the run's session (409 for `run_code` when not isolated) |
+| `GET /api/approval-rules?session=work` | the session's "always allow" rules |
+| `DELETE /api/approval-rules?session=work&tool=write_file` | revoke a rule |
 | `GET /api/approvals` | calls currently waiting for a decision |
 | `GET /api/runs`, `GET /api/runs/{run_id}` | run history and one run's full trace |
 

@@ -48,6 +48,37 @@ def tool_specs() -> list[dict]:
     return [t.spec() for t in TOOLS.values()]
 
 
+_JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
+               "object": dict, "array": list}
+
+
+def validate_args(name: str, args) -> dict:
+    """Check arguments against a tool's JSON schema (top level only): it must be an
+    object, use only declared keys, include the required ones, and match each
+    declared type. Used when a human edits a call's arguments before approving it,
+    so an edit can never smuggle in a different tool or a malformed call."""
+    t = TOOLS.get(name)
+    if t is None:
+        raise ToolError(f"unknown tool {name!r}")
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be a JSON object")
+    props = t.parameters.get("properties", {})
+    extra = sorted(set(args) - set(props))
+    if extra:
+        raise ToolError(f"unknown argument(s) for {name}: {', '.join(extra)}")
+    missing = [k for k in t.parameters.get("required", []) if k not in args]
+    if missing:
+        raise ToolError(f"missing required argument(s) for {name}: {', '.join(missing)}")
+    for k, v in args.items():
+        typ = props[k].get("type")
+        py = _JSON_TYPES.get(typ)
+        if py is None:
+            continue
+        if not isinstance(v, py) or (typ in ("integer", "number") and isinstance(v, bool)):
+            raise ToolError(f"argument {k!r} of {name} must be a {typ}")
+    return dict(args)
+
+
 def side_effect_tools() -> list[str]:
     """Names of tools that act on the outside world (the default approval set)."""
     return [t.name for t in TOOLS.values() if t.side_effects]

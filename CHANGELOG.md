@@ -6,6 +6,24 @@ All notable changes to this project are written down here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] (not tagged yet)
+
+### Added
+- Edit a tool call's arguments before approving it (UI JSON editor, `e` in the
+  CLI, `"args"` in the approval API). Edits are validated against the tool's
+  schema; the model is told the call ran with edited arguments.
+- "Always allow this tool in this session": a per-session rule saved in
+  Postgres, shown as revocable chips in the UI, `GET`/`DELETE
+  /api/approval-rules`, `python -m app rules [revoke SESSION TOOL]`, and
+  `--session` / `a` in `python -m app run --approve`. Auto-approvals are
+  recorded in the trace.
+- Session box in the UI (remembered in the browser).
+- CODE_OF_CONDUCT.md.
+
+### Security
+- "Always allow" is refused (409) for `run_code` unless the code sandbox is
+  isolated; saved `run_code` rules are ignored once isolation is off.
+
 ## [1.2.0] (not tagged yet)
 
 ### Added
