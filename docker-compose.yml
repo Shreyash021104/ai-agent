@@ -4,6 +4,12 @@
 # Optional settings are read from your shell or a .env file next to this file,
 # for example GROQ_API_KEY (real model), MAX_TOKENS_PER_RUN (budget cap) or
 # PRICE_INPUT_PER_MTOK / PRICE_OUTPUT_PER_MTOK (to see dollar costs).
+#
+# Code the model writes (the run_code tool) does not run in the app container.
+# It runs in the `sandbox` container below: no route to the internet, read-only
+# filesystem except the shared workspace, no Linux capabilities, no secrets.
+# Check it any time: Sandbox tab in the UI, or
+#   docker compose exec app python -m app sandbox
 services:
   db:
     image: postgres:16-alpine
@@ -19,11 +25,37 @@ services:
       timeout: 3s
       retries: 30
 
+  sandbox:
+    build: .
+    command: ["python", "-m", "app.sandbox_server"]
+    environment:
+      WORKSPACE_DIR: /data/workspace
+      SANDBOX_LISTEN: 0.0.0.0:8096
+    networks: [sandbox]          # internal network only: no internet, no database
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    volumes:
+      - workspace:/data/workspace
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8096/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   app:
     build: .
     depends_on:
       db:
         condition: service_healthy
+      sandbox:
+        condition: service_healthy
+    networks: [default, sandbox]
     environment:
       DATABASE_URL: postgres://agent:agent@db:5432/agentdb
       GROQ_API_KEY: ${GROQ_API_KEY:-}
@@ -33,11 +65,18 @@ services:
       MAX_COST_PER_RUN_USD: ${MAX_COST_PER_RUN_USD:-}
       PRICE_INPUT_PER_MTOK: ${PRICE_INPUT_PER_MTOK:-}
       PRICE_OUTPUT_PER_MTOK: ${PRICE_OUTPUT_PER_MTOK:-}
+      SANDBOX: remote
+      SANDBOX_URL: http://sandbox:8096
     # The API has no login, so it is published on localhost only.
     ports:
       - "127.0.0.1:8095:8095"
     volumes:
       - workspace:/data/workspace
+
+networks:
+  default: {}
+  sandbox:
+    internal: true
 
 volumes:
   pgdata:

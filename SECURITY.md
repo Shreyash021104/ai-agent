@@ -15,9 +15,22 @@ prototyping tool, not a hardened sandbox.
 
 What the project does today:
 
-- `run_code` runs in a separate Python process in isolated mode (`-I`), with a
-  wall-clock timeout, a CPU time limit, the workspace as its working directory,
-  and a **minimal environment** (no API keys or database URL from the server).
+- `run_code` runs in a sandbox chosen with `SANDBOX`:
+  - `process` (default outside Docker): a separate Python process in isolated
+    mode (`-I`) with a wall-clock timeout, a CPU limit and a **minimal
+    environment** (no API keys or database URL). Not isolated: it can use the
+    network and write anywhere the server's user can.
+  - `docker`: a fresh container per snippet with `--network none`,
+    `--read-only`, `--cap-drop ALL`, `no-new-privileges`, memory, CPU and
+    process limits, only the workspace mounted, and a non-root user. A snippet
+    that times out has its container killed.
+  - `remote` (used by `docker compose up`): a separate sandbox container on an
+    internal Docker network with no route to the internet, read-only root
+    filesystem, no capabilities and no secrets. The API refuses requests whose
+    source address is the sandbox, so code cannot drive the agent.
+  - `python -m app sandbox`, the Sandbox tab and `POST /api/sandbox/check` run a
+    probe inside the sandbox and report what it could do. CI runs it against
+    the compose stack on every pull request.
 - File tools are confined to the workspace directory (path traversal is refused).
 - **Approval mode** can require a human "yes" before any side-effecting tool
   runs. It fails closed: no approver, an approver error, or a timeout all count
@@ -26,8 +39,13 @@ What the project does today:
 
 What it does not do yet (do not rely on it for these):
 
-- `run_code` is not a container or microVM. The code can still read files the
-  server's OS user can read and can open network connections.
+- With `SANDBOX=process` (the default for `python -m app`), the code can read
+  files the server's OS user can read and can open network connections.
+- Containers share the host kernel; they are not a microVM. For hostile,
+  multi-tenant workloads use gVisor or a microVM runtime in front of the sandbox.
+- With `SANDBOX=docker`, the agent needs access to the Docker daemon, which is
+  root-equivalent on that machine. Do not run the agent itself in a container
+  with the Docker socket mounted; use `docker compose up` (remote mode) instead.
 - Exposing the API beyond localhost lets anyone run code on your machine.
   Keep `API_HOST=127.0.0.1` unless you put it behind your own auth.
 

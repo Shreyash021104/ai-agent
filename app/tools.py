@@ -5,15 +5,13 @@ whether to retry, recover, or trip the circuit breaker."""
 from __future__ import annotations
 
 import os
-import resource
-import subprocess
-import sys
 from dataclasses import dataclass
 from typing import Callable
 
 import httpx
 
 from .config import cfg
+from .sandbox import SandboxError, get_sandbox
 
 
 class ToolError(Exception):
@@ -55,17 +53,6 @@ def side_effect_tools() -> list[str]:
     return [t.name for t in TOOLS.values() if t.side_effects]
 
 
-def sandbox_env() -> dict[str, str]:
-    """The ONLY environment variables model-written code gets to see.
-
-    The server's own environment holds secrets (GROQ_API_KEY, DATABASE_URL with
-    its password). Code the model writes can be steered by anything it read, for
-    example a web search result, so it must never inherit them."""
-    ws = os.path.realpath(cfg.workspace_dir)
-    return {"PATH": "/usr/bin:/bin", "HOME": ws, "TMPDIR": ws,
-            "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8"}
-
-
 # ── Workspace helpers (path-traversal safe) ────────────────────────────────
 def _safe_path(rel: str) -> str:
     root = os.path.realpath(cfg.workspace_dir)
@@ -98,33 +85,25 @@ def web_search(args: dict) -> str:
     return "No instant answer found."
 
 
-@tool("run_code", "Execute a short Python snippet and return its stdout/stderr. Sandboxed with a timeout and memory cap.",
+@tool("run_code", "Execute a short Python snippet and return its stdout/stderr. Runs in the "
+      "configured sandbox (see SANDBOX) with a timeout; the working directory is the agent's workspace.",
       {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
       side_effects=True)
 def run_code(args: dict) -> str:
     code = args.get("code", "")
     if not code.strip():
         raise ToolError("code is required")
-
-    def limits():  # child process CPU limit (best-effort sandbox; wall-clock timeout is the hard stop)
-        try:
-            resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
-        except Exception:  # noqa: BLE001
-            pass
-
+    _safe_path(".")  # make sure the workspace exists
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", code],  # -I: isolated mode (no env/user site)
-            capture_output=True, text=True, timeout=cfg.tool_timeout_seconds,
-            cwd=_safe_path("."), env=sandbox_env(),  # no server secrets in the child
-            preexec_fn=limits if os.name != "nt" else None,
-        )
-    except subprocess.TimeoutExpired:
+        res = get_sandbox().run(code, cfg.tool_timeout_seconds)
+    except SandboxError as e:
+        raise ToolError(f"sandbox: {e}")
+    if res.timed_out:
         raise ToolError(f"code timed out after {cfg.tool_timeout_seconds}s")
-    out = (proc.stdout or "") + (("\n[stderr] " + proc.stderr) if proc.stderr else "")
+    out = (res.stdout or "") + (("\n[stderr] " + res.stderr) if res.stderr else "")
     out = out.strip()
-    if proc.returncode != 0 and not out:
-        raise ToolError(f"code exited with status {proc.returncode}")
+    if res.returncode != 0 and not out:
+        raise ToolError(f"code exited with status {res.returncode}")
     return out[:4000] or "(no output)"
 
 
