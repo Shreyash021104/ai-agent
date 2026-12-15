@@ -31,6 +31,8 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/agentdb
       # No GROQ_API_KEY → tests run on the deterministic mock LLM.
+      # Runs the real Docker sandbox test (network off, read-only FS, timeout kill).
+      LOOP_TEST_DOCKER_IMAGE: python:3.12-slim
 
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +46,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
+      - name: Pull the sandbox image
+        run: docker pull -q python:3.12-slim
+
       - name: Create database + schema
         run: python scripts/migrate.py
 
@@ -51,8 +56,9 @@ jobs:
         run: python -m pytest -q
 
   # Proves the one-command quick start works on a clean machine: build the image,
-  # start app + Postgres with no API key, run a task with a tiny budget over HTTP,
-  # and check it was stopped and recorded.
+  # start app + Postgres + code sandbox with no API key, run a task with a tiny
+  # budget over HTTP and check it was stopped and recorded, then prove the code
+  # sandbox is isolated.
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -73,6 +79,33 @@ jobs:
           grep -q '"status": "over_budget"' /tmp/run.txt
           curl -fsS 'http://127.0.0.1:8095/api/usage?days=1' | tee /tmp/usage.json
           grep -q '"over_budget_runs":1' /tmp/usage.json
+
+      - name: Sandbox is isolated (probe runs inside the sandbox container)
+        run: |
+          set -eu
+          curl -fsS -X POST http://127.0.0.1:8095/api/sandbox/check | tee /tmp/check.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("/tmp/check.json"))
+          assert r["mode"] == "remote", r
+          assert r["error"] is None, r
+          assert r["ok"] is True, r["checks"]
+          assert r["usable"] is True, r["checks"]
+          PY
+          docker compose exec -T app python -m app sandbox
+
+      - name: Code in the sandbox cannot drive the agent API
+        run: |
+          set -eu
+          docker compose exec -T sandbox python - <<'PY'
+          import urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://app:8095/api/config", timeout=5)
+              raise SystemExit("FAIL: sandbox reached the agent API")
+          except urllib.error.HTTPError as e:
+              assert e.code == 403, e.code
+              print("blocked with 403 as expected")
+          PY
 
       - name: Logs on failure
         if: failure()
