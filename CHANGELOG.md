@@ -6,6 +6,23 @@ All notable changes to this project are written down here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] (not tagged yet)
+
+### Added
+- Code sandbox for `run_code`, chosen with `SANDBOX`: `process` (previous
+  behaviour), `docker` (fresh locked-down container per snippet: no network,
+  read-only filesystem, no capabilities, resource limits, non-root) and
+  `remote` (a separate sandbox service, `python -m app.sandbox_server`).
+- `docker compose up` now runs code in a `sandbox` container on an internal
+  network with no internet access, and the API refuses requests coming from it.
+- Sandbox self check: a probe runs inside the sandbox and reports internet
+  access, secrets, writable paths outside the workspace, root, and workspace
+  access. Available as the Sandbox tab, a header badge, `GET /api/sandbox`,
+  `POST /api/sandbox/check` and `python -m app sandbox`.
+- CI: a real Docker sandbox test, and the compose job fails if the sandbox is
+  not isolated or can reach the agent API.
+- Issue and pull request templates.
+
 ## [1.1.0] (not tagged yet)
 
 ### Added

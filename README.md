@@ -15,7 +15,7 @@ limits. Runs **keyless** on a deterministic mock LLM, or on Groq with a free API
 
 ```bash
 git clone https://github.com/Shreyash021104/ai-agent && cd ai-agent
-docker compose up --build        # app + Postgres; open http://127.0.0.1:8095
+docker compose up --build        # app + Postgres + code sandbox; open http://127.0.0.1:8095
 ```
 
 It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...` in a
@@ -23,7 +23,36 @@ It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...
 and run the same command. CI runs this exact quick start on every pull request.
 No Docker? See [Running locally](#running-locally).
 
-## New: see what every run costs, and cap it
+## New: model-written code runs in a real sandbox
+
+`run_code` runs Python the model wrote, and the model can be steered by anything it read
+(a web page, a file). So that code should not be able to reach the internet, read your
+secrets or write outside the workspace. Loop now runs it in a sandbox you choose, and
+can **prove** what the code can and cannot do by running a probe inside it.
+
+<p align="center">
+  <img src="docs/sandbox.png" alt="The Sandbox tab: SANDBOX=docker, and a check where all five probes pass: no internet, no secrets, cannot write outside the workspace, not root, workspace usable" width="80%" />
+  <br>
+  <em>Real screenshot: the Sandbox check with <code>SANDBOX=docker</code>, run locally with a minimal Python image.</em>
+</p>
+
+| `SANDBOX=` | Where code runs | Isolated? |
+|---|---|---|
+| `process` (default for `python -m app`) | a child process on your machine: no secrets in its env, CPU limit, timeout | **No**: it can use the network and write outside the workspace. The UI shows a warning badge. |
+| `docker` | a fresh container per snippet: `--network none`, read-only filesystem, all capabilities dropped, no new privileges, 256 MB memory, 64 processes, only the workspace mounted, never root | Yes. Needs Docker. About 0.2 s extra per snippet (measured: 0.20 s median vs 0.013 s for `process`). |
+| `remote` (what `docker compose up` uses) | a separate `sandbox` container on an internal network with no route to the internet, read-only, no capabilities, no secrets | Yes. The agent API also refuses requests that come from the sandbox, so code cannot approve its own tool calls. |
+
+```bash
+python -m app sandbox                    # PASS / FAIL for each check, exit code 1 if not isolated
+SANDBOX=docker python -m app api         # local run, every snippet in its own container
+curl -X POST localhost:8095/api/sandbox/check
+```
+
+CI runs the check against `docker compose up` on every pull request and fails if the
+sandbox can reach the internet, sees a secret, can write outside the workspace, or can call
+the agent's API.
+
+## See what every run costs, and cap it
 
 An agent that loops can quietly burn tokens. Loop now counts the tokens of every model
 reply, shows a live meter while the run works, and can stop a run that goes over a
@@ -157,7 +186,7 @@ same loop runs a real tool-calling model.
 
 | Tool | What it does | Safety |
 |---|---|---|
-| `run_code` | Executes a Python snippet, returns stdout/stderr | Subprocess in isolated mode, wall-clock **timeout**, CPU rlimit, **no server secrets in its environment**, approval-gated |
+| `run_code` | Executes a Python snippet, returns stdout/stderr | Runs in the configured **sandbox** (`process`, `docker` or `remote`), wall-clock **timeout**, **no server secrets in its environment**, approval-gated |
 | `write_file` / `read_file` | Read/write text in the agent's workspace | Paths resolved and **confined to the workspace** (traversal blocked); `write_file` is approval-gated |
 | `web_search` | Looks up info via DuckDuckGo (no key) | Timeout-bounded; graceful failure |
 
@@ -208,7 +237,11 @@ streams recorded); and an **end-to-end HTTP run** on a live server that pauses f
 approval and resumes when a second request decides it; and **cost control** (token
 counting for mock and Groq replies, dollar maths, token and dollar budgets that stop
 the run before its next tool call, a budget beating a pending approval, the usage
-summary, and upgrading a database created by version 1.0).
+summary, and upgrading a database created by version 1.0); and the **code sandbox**
+(the Docker command is locked down, the sandbox service runs code, enforces its token and
+timeouts, the self check reports gaps honestly, the API refuses calls from the sandbox, and,
+when `LOOP_TEST_DOCKER_IMAGE` is set, a real container with no network and a read-only
+filesystem whose runaway snippet is killed).
 
 ## Running locally
 
@@ -232,8 +265,8 @@ export GROQ_API_KEY=gsk_...
 
 - **A neural embedder + pgvector** (`<=>` operator, HNSW index) for semantic memory at scale;
   the embedder is already abstracted behind one function.
-- **Stronger sandboxing** for `run_code` — a container or gVisor/Firecracker microVM rather
-  than a subprocess, with no network and a read-only FS.
+- **A stronger sandbox boundary**: containers share the host kernel. For untrusted
+  multi-tenant use, run the sandbox under gVisor (`--runtime=runsc`) or a microVM.
 - **Approvals across several API workers.** Pending approvals live in one process
   (a dict plus `threading.Event`); with several workers they would move to Postgres
   `LISTEN/NOTIFY` or Redis so any worker can accept the decision.
@@ -245,8 +278,9 @@ export GROQ_API_KEY=gsk_...
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). Short version: `run_code` is a subprocess, not a
-container; keep the API on localhost and use approval mode with a real model.
+See [SECURITY.md](SECURITY.md). Short version: use `docker compose up` or `SANDBOX=docker`
+before giving the agent untrusted tasks (run `python -m app sandbox` to check), keep the
+API on localhost (it has no login), and use approval mode with a real model.
 
 ## License
 
