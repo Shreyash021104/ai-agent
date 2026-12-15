@@ -24,6 +24,7 @@ def _clean(store):
     with store.pool.connection() as conn:
         conn.execute("DELETE FROM memories")
         conn.execute("DELETE FROM runs")
+        conn.execute("DELETE FROM approval_rules")
     # Keep the workspace clean so file-tool tests are self-contained regardless of
     # prior test/demo/CLI runs (e.g. a leftover summary.txt would mask the
     # deliberate missing-file failure the recovery test relies on).
