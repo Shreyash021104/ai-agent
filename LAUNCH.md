@@ -23,6 +23,13 @@ community asks.
   Groq counts come from the API response. No prices are built in.
 - `docker compose up --build` starts app + Postgres with no key; CI runs it on every PR.
 - 48 automated tests.
+- Since 1.2.0 (verified 2026-12-15): `run_code` runs in a sandbox you pick. With `SANDBOX=docker`
+  every snippet gets a fresh container with no network and a read-only filesystem; it added about
+  0.2 s per snippet locally (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each).
+  `docker compose up` puts code in a separate container on an internal network with no internet.
+- `python -m app sandbox` runs a probe inside the sandbox. On the old default (plain subprocess)
+  it reported honestly that code could reach the internet and write outside the workspace.
+- 64 automated tests, including one that starts a real container.
 
 ## Angle
 
