@@ -7,18 +7,26 @@ POST /api/runs/{run_id}/approvals/{call_id}. Every run is saved, and
 GET /api/runs + GET /api/runs/{run_id} serve the history and full trace.
 
 Cost control: every run reports tokens (and dollars, if prices are set) as it
-goes, can be given a token or dollar budget, and GET /api/usage sums it up."""
+goes, can be given a token or dollar budget, and GET /api/usage sums it up.
+
+Sandbox: GET /api/sandbox says where model-written code runs, and
+POST /api/sandbox/check probes it. In remote mode the API refuses requests that
+come from the sandbox itself, so code running there cannot drive the agent
+(for example approve its own tool calls)."""
 from __future__ import annotations
 
 import json
+import socket
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent import Agent, resolve_approval_set
@@ -26,6 +34,7 @@ from .approvals import ApprovalBroker
 from .config import cfg
 from .db import Store
 from .llm import default_llm
+from .sandbox import SandboxError, get_sandbox, self_check
 from .tools import side_effect_tools
 from .usage import Budget, Prices
 
@@ -44,6 +53,35 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ai-agent", lifespan=lifespan)
+
+_sandbox_ips: dict = {"at": 0.0, "ips": frozenset()}
+
+
+def sandbox_client_ips() -> frozenset[str]:
+    """IP addresses of the remote sandbox service (re-resolved every 30 s)."""
+    if cfg.sandbox.strip().lower() != "remote" or not cfg.sandbox_url:
+        return frozenset()
+    now = time.monotonic()
+    if now - _sandbox_ips["at"] > 30:
+        from urllib.parse import urlparse
+        host = urlparse(cfg.sandbox_url).hostname or ""
+        try:
+            ips = frozenset(ai[4][0] for ai in socket.getaddrinfo(host, None))
+        except OSError:
+            ips = _sandbox_ips["ips"]  # keep the last known answer
+        # Never block loopback: that would lock out the local user.
+        _sandbox_ips.update(at=now, ips=frozenset(i for i in ips
+                                                  if not i.startswith("127.") and i != "::1"))
+    return _sandbox_ips["ips"]
+
+
+@app.middleware("http")
+async def refuse_sandbox_callers(request: Request, call_next):
+    client = request.client.host if request.client else ""
+    if client and client in await run_in_threadpool(sandbox_client_ips):
+        return JSONResponse({"detail": "requests from the code sandbox are not allowed"},
+                            status_code=403)
+    return await call_next(request)
 
 
 class RunBody(BaseModel):
@@ -88,7 +126,30 @@ async def config():
             "usage_estimated": not cfg.groq_api_key,
             "prices": ({"input_per_mtok": prices.input_per_mtok,
                         "output_per_mtok": prices.output_per_mtok} if prices.known else None),
-            "default_budget": Budget.resolve().as_dict()}
+            "default_budget": Budget.resolve().as_dict(),
+            "sandbox": _sandbox_info()}
+
+
+def _sandbox_info() -> dict:
+    try:
+        return get_sandbox().describe()
+    except SandboxError as e:
+        return {"mode": cfg.sandbox, "isolated": False, "summary": f"misconfigured: {e}"}
+
+
+@app.get("/api/sandbox")
+def sandbox_info():
+    return _sandbox_info()
+
+
+@app.post("/api/sandbox/check")
+def sandbox_check():
+    """Run a probe inside the sandbox and report what model-written code can do."""
+    try:
+        sb = get_sandbox()
+    except SandboxError as e:
+        return {**_sandbox_info(), "ok": False, "checks": [], "error": str(e)}
+    return self_check(sb)
 
 
 @app.post("/run")

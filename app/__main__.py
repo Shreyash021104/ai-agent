@@ -8,6 +8,7 @@
     python -m app history [N]         # list the last N runs (default 10)
     python -m app usage [DAYS]        # tokens and cost over the last DAYS (default 30)
     python -m app show RUN_ID         # print one saved run's full trace
+    python -m app sandbox             # where run_code runs, and what code can do there
     python -m app migrate             # create schema
 """
 from __future__ import annotations
@@ -139,6 +140,23 @@ def main() -> None:
             print(f"  {u['over_budget_runs']} run(s) were stopped by a budget")
         for r in u["top_runs"]:
             print(f"  top: {r['total_tokens']:>8,} tok  {r['status']:<11} {r['task'][:60]}")
+    elif cmd == "sandbox":
+        from .sandbox import SandboxError, get_sandbox, self_check
+        try:
+            sb = get_sandbox()
+        except SandboxError as e:
+            sys.exit(f"sandbox misconfigured: {e}")
+        print(f"SANDBOX={sb.name}: {sb.summary()}")
+        r = self_check(sb)
+        if r["error"]:
+            print(f"  could not run the check: {r['error']}")
+            sys.exit(2)
+        for c in r["checks"]:
+            print(f"  {'PASS' if c['ok'] else 'FAIL'}  {c['name']}: {c['detail']}")
+        print("isolated: yes" + ("" if r["usable"] else " (see the workspace warning above)")
+              if r["ok"] else
+              "isolated: NO. Use SANDBOX=docker (or docker compose) before running untrusted tasks.")
+        sys.exit(0 if r["ok"] else 1)
     elif cmd == "show":
         import json
         from .db import Store

@@ -57,13 +57,21 @@
   .note{color:var(--muted);font-size:12px;margin:0 0 14px;}
   .days{display:flex;align-items:flex-end;gap:4px;height:80px;margin:6px 0 16px;}
   .days div{flex:1;background:var(--blue);border-radius:3px 3px 0 0;min-height:2px;opacity:.8;}
+  .sbx{margin-left:auto;font-size:11px;font-family:ui-monospace,monospace;padding:4px 10px;border-radius:999px;border:1px solid var(--border);cursor:pointer;}
+  .sbx.safe{color:var(--green);border-color:rgba(110,231,183,.4);} .sbx.open{color:var(--amber);border-color:rgba(245,166,35,.5);}
+  .chk{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:baseline;}
+  .chk .p{font-family:ui-monospace,monospace;font-size:11px;font-weight:700;} .chk .p.y{color:var(--green);} .chk .p.n{color:var(--red);} .chk .p.w{color:var(--amber);}
+  .chk .d{color:var(--muted);font-size:12px;}
+  .verdict{font-size:15px;font-weight:600;margin:0 0 10px;}
+  pre.cmd{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;}
 </style>
 </head>
 <body>
 <header><span class="dot"></span><h1>Loop</h1><span style="color:var(--muted)">a tool-calling AI agent with memory</span>
-  <span class="pill" id="mode">…</span></header>
+  <span class="sbx" id="sbx" title="Where model-written code runs. Click for details.">sandbox …</span>
+  <span class="pill" id="mode" style="margin-left:0">…</span></header>
 <div class="wrap">
-  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button></div>
+  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button></div>
   <section id="view-run">
   <div class="composer">
     <input id="task" placeholder="Give the agent a task…" />
@@ -92,6 +100,14 @@
       <option value="1">last 24 hours</option><option value="7">last 7 days</option><option value="30" selected>last 30 days</option><option value="365">last year</option></select></div>
     <div id="usage"></div>
   </section>
+  <section id="view-sbx" hidden>
+    <p class="note">The <b>run_code</b> tool runs Python the model wrote. A web page or file the agent read can steer
+      that code, so where it runs matters. This check runs a small probe <i>inside</i> the sandbox and reports
+      what the code could actually do.</p>
+    <div class="event"><div class="h" id="sbxmode">…</div><div class="b" id="sbxsum"></div></div>
+    <button id="sbxgo" style="margin:4px 0 14px">Run sandbox check</button>
+    <div id="sbxout"></div>
+  </section>
 </div>
 
 <script>
@@ -111,6 +127,7 @@ fetch("/api/config").then(r=>r.json()).then(c=>{
   if (b.max_cost_usd) parts.push(usd(b.max_cost_usd));
   $("bhint").textContent = (parts.length ? `server default: ${parts.join(", ")}` : "no default cap")
     + (c.prices ? "" : " · cost unknown: prices not set") + (c.usage_estimated ? " · mock model: token counts are estimates" : "");
+  sbxBadge(c.sandbox);
   if (!c.prices) { $("maxcost").disabled = true; $("maxcost").title = "Set PRICE_INPUT_PER_MTOK and PRICE_OUTPUT_PER_MTOK on the server to enable a dollar budget."; }
 });
 
@@ -211,8 +228,37 @@ function render(ev, replay) {
     case "halted": card("halt", ev.budget_exceeded ? "💰 stopped by budget" : "⛔ halted", esc(ev.reason)); break;
   }
 }
+function sbxBadge(s) {
+  if (!s) return;
+  $("sbx").textContent = s.isolated ? `🔒 sandbox: ${s.mode}` : `⚠ sandbox: ${s.mode} (not isolated)`;
+  $("sbx").className = "sbx " + (s.isolated ? "safe" : "open");
+  $("sbxmode").textContent = `SANDBOX=${s.mode}` + (s.isolated ? "" : " · not isolated");
+  $("sbxsum").textContent = s.summary || "";
+}
+async function sandboxCheck() {
+  $("sbxgo").disabled = true;
+  $("sbxout").innerHTML = `<div class="meta">Running the probe inside the sandbox…</div>`;
+  let r;
+  try { r = await (await fetch("/api/sandbox/check", {method:"POST"})).json(); }
+  catch (e) { r = {error: String(e), checks: []}; }
+  $("sbxgo").disabled = false;
+  // After a probe, trust what it saw over what the mode claims.
+  sbxBadge(r.error ? r : {...r, isolated: r.ok});
+  if (r.error) { $("sbxout").innerHTML = `<div class="event halt"><div class="h">⛔ could not run the check</div><div class="b">${esc(r.error)}</div></div>`; return; }
+  const rows = r.checks.map(c => `<span class="p ${c.ok ? "y" : (c.kind === "usability" ? "w" : "n")}">${c.ok ? "PASS" : (c.kind === "usability" ? "WARN" : "FAIL")}</span>
+      <span><b>${esc(c.name)}</b> <span class="d">· ${esc(c.detail)}</span></span>`).join("");
+  $("sbxout").innerHTML = `<div class="event ${r.ok ? "final" : "appr"}">
+    <p class="verdict">${r.ok ? "✓ Isolated: model-written code is contained." : "⚠ Not isolated: model-written code can reach things it should not."}</p>
+    <div class="chk">${rows}</div></div>`
+    + (r.ok ? "" : `<p class="note">To isolate it, run with Docker. Either the whole app (code then runs in a separate locked-down container):</p>
+      <pre class="cmd">docker compose up --build</pre>
+      <p class="note">or keep running locally and give each snippet its own throwaway container:</p>
+      <pre class="cmd">SANDBOX=docker python -m app api</pre>`);
+}
+$("sbxgo").onclick = sandboxCheck;
+$("sbx").onclick = () => show("sbx");
 function show(view) {
-  for (const v of ["run", "hist", "usage"]) {
+  for (const v of ["run", "hist", "usage", "sbx"]) {
     $("view-" + v).hidden = view !== v;
     $("tab-" + v).classList.toggle("on", view === v);
   }
@@ -268,6 +314,7 @@ async function loadUsage() {
 }
 $("udays").onchange = loadUsage;
 $("tab-usage").onclick = () => show("usage");
+$("tab-sbx").onclick = () => show("sbx");
 $("tab-run").onclick = () => show("run");
 $("tab-hist").onclick = () => show("hist");
 $("go").onclick = run;

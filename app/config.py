@@ -38,6 +38,18 @@ class Config:
     max_tokens_per_run: int = int(os.getenv("MAX_TOKENS_PER_RUN", "0") or 0)
     max_cost_per_run_usd: str = os.getenv("MAX_COST_PER_RUN_USD", "")
 
+    # Where run_code executes model-written code: "process" (local child
+    # process, not isolated), "docker" (fresh locked-down container per snippet)
+    # or "remote" (a separate sandbox service at SANDBOX_URL; docker compose
+    # uses this). See app/sandbox.py.
+    sandbox: str = os.getenv("SANDBOX", "process")
+    sandbox_image: str = os.getenv("SANDBOX_IMAGE", "python:3.12-slim")
+    sandbox_memory: str = os.getenv("SANDBOX_MEMORY", "256m")
+    sandbox_cpus: str = os.getenv("SANDBOX_CPUS", "1")
+    sandbox_pids: int = int(os.getenv("SANDBOX_PIDS", "64"))
+    sandbox_url: str = os.getenv("SANDBOX_URL", "")
+    sandbox_token: str = os.getenv("SANDBOX_TOKEN", "")
+
     # Scoped workspace for file tools + code execution.
     workspace_dir: str = os.getenv("WORKSPACE_DIR", os.path.join(os.getcwd(), "workspace"))
 
