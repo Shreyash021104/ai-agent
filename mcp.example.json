@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "python",
+      "args": ["examples/mcp_notes_server.py"],
+      "env": {"NOTES_DIR": "workspace"},
+      "trusted": true,
+      "timeout": 20
+    }
+  }
+}

@@ -13,6 +13,7 @@
     python -m app rules [SESSION]     # tools that run without asking ("always allow")
     python -m app rules revoke SESSION TOOL
     python -m app sandbox             # where run_code runs, and what code can do there
+    python -m app tools               # every tool, incl. MCP servers from mcp.json
     python -m app migrate             # create schema
 """
 from __future__ import annotations
@@ -117,6 +118,10 @@ def main() -> None:
         session = _pop_opt(args, "--session", str)
         task = " ".join(args) or "compute 1+...+100 and save it to a file"
         store = Store(cfg.database_url); store.migrate()
+        from .mcp import registry as mcp_registry
+        mcp_registry.load()
+        for name, err in mcp_registry.errors.items():
+            print(f"  ⚠ MCP {name}: {err}", flush=True)
         agent = Agent(store, default_llm())
         kw = {"require_approval": ["*"], "approver": _terminal_approver} if approve else {}
         kw["budget"] = Budget.resolve(max_tokens, max_cost)
@@ -150,7 +155,30 @@ def main() -> None:
                 print(f"\n⛔ {ev['reason']}", flush=True)
             elif t == "done":
                 print(f"  💰 {_fmt_usage(ev.get('usage'))}", flush=True)
+        mcp_registry.close()
         store.close()
+    elif cmd == "tools":
+        from .mcp import registry as mcp_registry
+        from .tools import tool_catalog
+        mcp_registry.load()
+        st = mcp_registry.status()
+        print(f"MCP config: {st['config_path'] or 'none (create mcp.json, see mcp.example.json)'}")
+        if st["config_error"]:
+            print(f"  ✗ {st['config_error']}")
+        for s in st["servers"]:
+            if s["error"]:
+                print(f"  ✗ {s['name']}: {s['error']}")
+            else:
+                who = (s["server_info"] or {}).get("name", "?")
+                print(f"  ✓ {s['name']} ({who}, {'trusted' if s['trusted'] else 'untrusted'}): "
+                      f"{len(s['tools'])} tool(s)")
+        for name, why in st["skipped"].items():
+            print(f"  skipped {name}: {why}")
+        print()
+        for t in tool_catalog():
+            ask = "asks first" if t["side_effects"] else "runs freely"
+            print(f"{t['name']:<32} {t['source']:<14} {ask:<12} {t['description'][:70]}")
+        mcp_registry.close()
     elif cmd == "history":
         from .db import Store
         store = Store(cfg.database_url); store.migrate()

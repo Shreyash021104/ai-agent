@@ -4,7 +4,31 @@ deliberate tool failure and recovery — exactly what the demo needs to prove.""
 from __future__ import annotations
 
 
+def mcp_notes_plan(messages: list[dict]) -> dict:
+    """Keyless demo of MCP tools: uses the example notes server from
+    mcp.example.json (save a note, then search for it)."""
+    tool_msgs = [m.get("content") or "" for m in messages if m.get("role") == "tool"]
+    n = len(tool_msgs)
+    if n == 0:
+        return {"tool": "notes__add_note", "args": {"text": "Loop can call tools from MCP servers"}}
+    if n == 1:
+        return {"tool": "notes__search_notes", "args": {"query": "mcp"}}
+    if "rejected by human" in tool_msgs[0]:
+        return {"content": "You declined saving the note, so I only searched the existing notes: "
+                           + tool_msgs[1].split("\n", 1)[-1][:300]}
+    return {"content": "I saved a note with the MCP notes server and found it again: "
+                       + tool_msgs[1].replace("\n", "; ")[:300]}
+
+
+def _wants_mcp_demo(messages: list[dict]) -> bool:
+    from .tools import TOOLS
+    task = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
+    return "note" in task.lower() and "notes__add_note" in TOOLS
+
+
 def default_demo_plan(messages: list[dict]) -> dict:
+    if _wants_mcp_demo(messages):
+        return mcp_notes_plan(messages)
     # Drive off how many tool results we've produced so far.
     n = len([m for m in messages if m.get("role") == "tool"])
     if n == 0:

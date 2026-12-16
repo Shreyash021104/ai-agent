@@ -16,7 +16,12 @@ Cost control: every run reports tokens (and dollars, if prices are set) as it
 goes, can be given a token or dollar budget, and GET /api/usage sums it up.
 
 Sandbox: GET /api/sandbox says where model-written code runs, and
-POST /api/sandbox/check probes it. In remote mode the API refuses requests that
+POST /api/sandbox/check probes it.
+
+MCP tools: tools from the MCP servers in mcp.json (or MCP_CONFIG) are loaded at
+startup. GET /api/tools lists every tool with where it comes from and whether it
+asks first; GET /api/mcp shows each server's status; POST /api/mcp/reload
+re-reads the config file and restarts the servers. In remote mode the API refuses requests that
 come from the sandbox itself, so code running there cannot drive the agent
 (for example approve its own tool calls)."""
 from __future__ import annotations
@@ -41,8 +46,9 @@ from .approvals import ApprovalBroker
 from .config import cfg
 from .db import Store
 from .llm import default_llm
+from .mcp import registry as mcp_registry
 from .sandbox import SandboxError, get_sandbox, self_check
-from .tools import ToolError, side_effect_tools, validate_args
+from .tools import ToolError, side_effect_tools, tool_catalog, validate_args
 from .usage import Budget, Prices
 
 PAGE = (Path(__file__).parent / "page.html").read_text()
@@ -55,7 +61,10 @@ async def lifespan(app: FastAPI):
     global _store
     _store = Store(cfg.database_url)
     _store.migrate()
+    # Start configured MCP servers off the event loop (they are subprocesses).
+    await run_in_threadpool(mcp_registry.load)
     yield
+    await run_in_threadpool(mcp_registry.close)
     _store.close()
 
 
@@ -142,7 +151,9 @@ async def config():
             # Tools that cannot be "always allowed" right now, and why.
             "always_allow_blocked": {t: r for t in side_effect_tools()
                                      if (r := always_allow_blocker(t))},
-            "sandbox": _sandbox_info()}
+            "sandbox": _sandbox_info(),
+            "tool_count": len(tool_catalog()),
+            "mcp_servers": len(mcp_registry.servers)}
 
 
 def _sandbox_info() -> dict:
@@ -165,6 +176,31 @@ def sandbox_check():
     except SandboxError as e:
         return {**_sandbox_info(), "ok": False, "checks": [], "error": str(e)}
     return self_check(sb)
+
+
+@app.get("/api/tools")
+def tools():
+    """Every tool the model can call: built-in and MCP, and which ones ask first
+    when approval is on ("*" = every side-effecting tool)."""
+    gated = resolve_approval_set(None)
+    return [{**t, "asks_first": t["side_effects"], "gated_by_default": t["name"] in gated}
+            for t in tool_catalog()]
+
+
+@app.get("/api/mcp")
+def mcp_status():
+    return mcp_registry.status()
+
+
+@app.post("/api/mcp/reload")
+def mcp_reload():
+    """Re-read the MCP config file and restart its servers. The file path comes
+    from the server's own settings, never from the request, so this endpoint
+    cannot be used to start an arbitrary program."""
+    if broker.pending(None):
+        raise HTTPException(409, "a tool call is waiting for approval; decide it before reloading tools")
+    mcp_registry.load()
+    return mcp_registry.status()
 
 
 @app.post("/run")

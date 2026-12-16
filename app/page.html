@@ -78,7 +78,7 @@
   <span class="sbx" id="sbx" title="Where model-written code runs. Click for details.">sandbox …</span>
   <span class="pill" id="mode" style="margin-left:0">…</span></header>
 <div class="wrap">
-  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button></div>
+  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button><button id="tab-tools">Tools</button></div>
   <section id="view-run">
   <div class="composer">
     <input id="task" placeholder="Give the agent a task…" />
@@ -88,6 +88,7 @@
     <span data-t="Compute the sum of 1..100 and save it to a file">▸ compute &amp; save to file</span>
     <span data-t="Search the web for the capital of France">▸ web search</span>
     <span data-t="What did I ask you to compute last time?">▸ recall a past task</span>
+    <span data-t="Save a note about MCP and find it again" id="ex-mcp" hidden>▸ MCP: save &amp; find a note</span>
   </div>
   <label class="opts"><input type="checkbox" id="approve" checked style="flex:none" />
     Ask me before side-effecting tools run (<span id="se">run_code, write_file</span>)</label>
@@ -117,6 +118,15 @@
     <div class="event"><div class="h" id="sbxmode">…</div><div class="b" id="sbxsum"></div></div>
     <button id="sbxgo" style="margin:4px 0 14px">Run sandbox check</button>
     <div id="sbxout"></div>
+  </section>
+  <section id="view-tools" hidden>
+    <p class="note">Everything the agent can call. Add tools from any <b>MCP server</b> by listing it in
+      <code>mcp.json</code> (copy <code>mcp.example.json</code> to start), then click Reload.
+      MCP tools <b>ask first</b> in approval mode unless their server is marked <code>"trusted": true</code>
+      <i>and</i> the tool declares itself read-only.</p>
+    <div id="mcpsrv"></div>
+    <button id="mcpreload" style="margin:4px 0 14px">Reload MCP servers</button>
+    <div id="toollist"></div>
   </section>
 </div>
 
@@ -157,6 +167,7 @@ fetch("/api/config").then(r=>r.json()).then(c=>{
   $("bhint").textContent = (parts.length ? `server default: ${parts.join(", ")}` : "no default cap")
     + (c.prices ? "" : " · cost unknown: prices not set") + (c.usage_estimated ? " · mock model: token counts are estimates" : "");
   sbxBadge(c.sandbox);
+  $("ex-mcp").hidden = !c.mcp_servers;
   if (!c.prices) { $("maxcost").disabled = true; $("maxcost").title = "Set PRICE_INPUT_PER_MTOK and PRICE_OUTPUT_PER_MTOK on the server to enable a dollar budget."; }
 });
 
@@ -319,13 +330,47 @@ async function sandboxCheck() {
 $("sbxgo").onclick = sandboxCheck;
 $("sbx").onclick = () => show("sbx");
 function show(view) {
-  for (const v of ["run", "hist", "usage", "sbx"]) {
+  for (const v of ["run", "hist", "usage", "sbx", "tools"]) {
     $("view-" + v).hidden = view !== v;
     $("tab-" + v).classList.toggle("on", view === v);
   }
   if (view === "hist") loadRuns();
   if (view === "usage") loadUsage();
+  if (view === "tools") loadTools();
 }
+
+function renderMcp(st) {
+  const rows = [];
+  if (!st.config_path) rows.push(`<div class="meta">No MCP config found. Create <code>mcp.json</code> (see <code>mcp.example.json</code>) or set MCP_CONFIG.</div>`);
+  if (st.config_error) rows.push(`<div class="event halt"><div class="h">⛔ MCP config</div><div class="b">${esc(st.config_error)}</div></div>`);
+  for (const s of st.servers) {
+    if (s.error) { rows.push(`<div class="event halt"><div class="h">✗ MCP server · ${esc(s.name)}</div><div class="b">${esc(s.error)}</div></div>`); continue; }
+    const who = s.server_info ? `${esc(s.server_info.name || "")} ${esc(s.server_info.version || "")}` : "";
+    rows.push(`<div class="event ${s.connected ? "ok" : "no"}"><div class="h">${s.connected ? "●" : "○"} MCP server · ${esc(s.name)}
+        <span class="st">${s.trusted ? "trusted" : "untrusted"}</span></div>
+      <div class="b">${who} · ${s.tools.length} tool(s) · <code>${esc(s.command)}</code>${s.stderr_tail.length ? "\nstderr: " + esc(s.stderr_tail.join("\n")) : ""}</div></div>`);
+  }
+  for (const [n, why] of Object.entries(st.skipped || {})) rows.push(`<div class="meta">skipped ${esc(n)}: ${esc(why)}</div>`);
+  $("mcpsrv").innerHTML = rows.join("");
+}
+async function loadTools() {
+  const [st, tools] = await Promise.all([(await fetch("/api/mcp")).json(), (await fetch("/api/tools")).json()]);
+  renderMcp(st);
+  $("toollist").innerHTML = tools.map(t => `<div class="event"><div class="h" style="color:var(--fg)">${esc(t.name)}
+      <span class="st">${esc(t.source)}</span>
+      <span class="st ${t.asks_first ? "running" : "done"}" title="${t.asks_first ? "Waits for your approval when approval mode is on." : "Runs without asking."}">${t.asks_first ? "asks first" : "runs freely"}</span></div>
+    <div class="b">${esc(t.description)}\nargs: ${esc(Object.keys((t.parameters || {}).properties || {}).join(", ") || "none")}</div></div>`).join("");
+}
+$("mcpreload").onclick = async () => {
+  $("mcpreload").disabled = true;
+  const r = await fetch("/api/mcp/reload", {method: "POST"});
+  $("mcpreload").disabled = false;
+  if (!r.ok) { $("mcpsrv").innerHTML = `<div class="event halt"><div class="h">⛔ reload refused</div><div class="b">${esc((await r.json()).detail)}</div></div>`; return; }
+  loadTools();
+  const c = await (await fetch("/api/config")).json();
+  $("ex-mcp").hidden = !c.mcp_servers;
+  if (c.side_effect_tools) $("se").textContent = c.side_effect_tools.join(", ");
+};
 
 async function loadRuns() {
   const runs = await (await fetch("/api/runs?limit=30")).json();
@@ -376,6 +421,7 @@ async function loadUsage() {
 $("udays").onchange = loadUsage;
 $("tab-usage").onclick = () => show("usage");
 $("tab-sbx").onclick = () => show("sbx");
+$("tab-tools").onclick = () => show("tools");
 $("tab-run").onclick = () => show("run");
 $("tab-hist").onclick = () => show("hist");
 $("go").onclick = run;
