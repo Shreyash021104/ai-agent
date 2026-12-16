@@ -9,3 +9,4 @@ __pycache__/
 workspace/*
 !workspace/.gitkeep
 docs/raw/
+mcp.json

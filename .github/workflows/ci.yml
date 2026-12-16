@@ -44,7 +44,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r requirements.txt pytest "mcp==2.3.0"  # the SDK is only used by the MCP interop test
 
       - name: Pull the sandbox image
         run: docker pull -q python:3.12-slim

@@ -31,6 +31,11 @@ What the project does today:
   - `python -m app sandbox`, the Sandbox tab and `POST /api/sandbox/check` run a
     probe inside the sandbox and report what it could do. CI runs it against
     the compose stack on every pull request.
+- MCP servers (from `mcp.json`) run as local child processes with only PATH,
+  HOME, locale and the variables listed for them; the app's secrets are not
+  passed. Their tools ask first in approval mode unless the server is marked
+  trusted and the tool declares itself read-only. A server you add can do
+  anything your user account can, so only add servers you would run yourself.
 - File tools are confined to the workspace directory (path traversal is refused).
 - **Approval mode** can require a human "yes" before any side-effecting tool
   runs. It fails closed: no approver, an approver error, or a timeout all count

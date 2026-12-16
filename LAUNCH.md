@@ -38,6 +38,14 @@ community asks.
   for `run_code` while the sandbox is not isolated (HTTP 409), and a saved `run_code` rule is
   ignored if isolation is turned off later.
 - 80 automated tests.
+- Since 1.4.0 (verified 2026-12-16): tools from MCP servers listed in `mcp.json` show up next to
+  the built-in ones. The MCP client is hand-written (`app/mcp.py`, no SDK). A server made with the
+  official MCP Python SDK 2.3.0 worked unchanged in a test. On the bundled example server:
+  22 ms to start and list tools, 0.11 ms median per call (200 calls).
+- Every MCP tool asks first in approval mode unless the server is marked trusted and the tool
+  says it is read-only. Servers get none of Loop's own secrets.
+- Limitation: stdio servers only, no remote HTTP servers or OAuth yet.
+- 103 automated tests.
 
 ## Angle
 

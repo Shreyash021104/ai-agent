@@ -27,6 +27,8 @@ class Tool:
     # True for tools that change something outside the conversation (run code,
     # write files). These are the ones a human is asked to approve in approval mode.
     side_effects: bool = False
+    # Where the tool comes from: "builtin", or "mcp:<server>" for MCP tools.
+    source: str = "builtin"
 
     def spec(self) -> dict:
         # OpenAI/Groq tool-calling format.
@@ -45,7 +47,7 @@ def tool(name: str, description: str, parameters: dict, *, side_effects: bool = 
 
 
 def tool_specs() -> list[dict]:
-    return [t.spec() for t in TOOLS.values()]
+    return [t.spec() for t in list(TOOLS.values())]
 
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
@@ -79,9 +81,15 @@ def validate_args(name: str, args) -> dict:
     return dict(args)
 
 
+def tool_catalog() -> list[dict]:
+    """Every tool the model can call right now, for the Tools tab and CLI."""
+    return [{"name": t.name, "description": t.description, "source": t.source,
+             "side_effects": t.side_effects, "parameters": t.parameters} for t in list(TOOLS.values())]
+
+
 def side_effect_tools() -> list[str]:
     """Names of tools that act on the outside world (the default approval set)."""
-    return [t.name for t in TOOLS.values() if t.side_effects]
+    return [t.name for t in list(TOOLS.values()) if t.side_effects]
 
 
 # ── Workspace helpers (path-traversal safe) ────────────────────────────────

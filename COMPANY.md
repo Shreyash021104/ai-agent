@@ -26,6 +26,7 @@ committing to a framework.
 | Microsoft Agent Framework | Tool approval: the run returns a request instead of an answer, the caller passes the decision back in a new run [2] | Same idea, no framework to learn; decision happens inside the same streaming run |
 | LangGraph / LangChain | Interrupts for human-in-the-loop with checkpointing (docs page could not be fetched this meeting; not verified in detail) | Loop has no graph abstraction and no checkpointer; easier to read, less durable across restarts |
 | pydantic-ai | `UsageLimits` caps requests, tokens and cost per run and raises `UsageLimitExceeded` [9] | Loop shows the meter live in a UI, keeps per-run usage in history, and stops before proposed tools run |
+| MCP support (several SDKs) | OpenAI Agents SDK [16], LangChain [17], pydantic-ai [18] and smolagents [19] all document MCP tool support | Loop's MCP client is hand-written and small; MCP tools ask first unless the user marks the server trusted and the tool is read-only, per the spec [15] |
 | smolagents | Local executor plus remote executors (Docker, E2B, Modal, Blaxel); its docs warn no local Python sandbox is fully secure [11] | Loop ships a Docker and a compose sandbox with no paid service, and a probe that shows what code can actually do |
 | CrewAI | Users have asked how to get approval *before* a tool runs; `human_input=true` asked after execution (forum, March 2025) [3] | Loop gates the call before execution and fails closed |
 
@@ -40,21 +41,23 @@ Measured on 2026-12-14 in keyless mode: the built-in demo task used about 1,800 
 *estimated* tokens per run (4 model calls; it grows as recalled memories are added to the
 prompt). A real Groq figure still needs one run with a real key; no Groq price was verified
 this meeting (the pricing page's table did not render when fetched).
+MCP cost (measured 2026-12-16): the bundled example server took 22 ms to start and list tools,
+and 0.11 ms median per call over 200 calls; no paid service, no new runtime dependency.
 Sandbox cost (measured 2026-12-15): the Docker sandbox is free and added about 0.2 s per code
 snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid sandbox service.
 
-## Status table (updated 2026-12-16 04:10 IST)
+## Status table (updated 2026-12-16 20:10 IST)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | Approvals now edit, always-allow and reject; safety plus convenience | Differentiation vs pydantic-ai / OpenAI Agents SDK |
-| CPO | Edit-before-approve and per-session rules in UI, CLI, API | Rules are all-or-nothing per tool (no argument patterns) |
-| CTO | 80 tests; edits schema-checked in API and loop | Approvals single-process; tool calls sequential |
-| CISO | run_code rules refused unless isolated | API has no auth, so anyone reaching it can add rules |
-| COO | CI green; CHANGELOG 1.3.0 written | No tagged release; no image publishing workflow |
-| CMO | Two new real approval screenshots | Name "Loop" collides with Microsoft Loop |
-| CFO | Rule lookup 0.357 ms per gated call; edits save a model turn | No measured Groq cost yet (needs a real key run) |
-| GC | CODE_OF_CONDUCT.md added (Contributor Covenant 2.1 by reference) | Name not trademark-checked |
+| CEO | MCP tools shipped: users bring their own tools | Differentiation vs pydantic-ai / OpenAI Agents SDK (all support MCP) |
+| CPO | Tools tab, `mcp.json`, keyless example server | Stdio only; no remote HTTP MCP servers or OAuth |
+| CTO | 103 tests; hand-written MCP client, SDK interop tested | Tool calls still sequential; approvals single-process |
+| CISO | MCP tools ask first unless trusted + read-only; no secret inheritance | API has no auth, so anyone reaching it can approve calls |
+| COO | CI installs MCP SDK for interop test; CHANGELOG 1.4.0 | No tagged release; no image publishing workflow |
+| CMO | Comparison table with sources in README; 2 new real screenshots | Name "Loop" collides with Microsoft Loop |
+| CFO | MCP: 22 ms startup, 0.11 ms per call (measured) | No measured Groq cost yet (needs a real key run) |
+| GC | No new runtime dependency; SDK (MIT) test-only | Name not trademark-checked |
 
 ## Roadmap (prioritized)
 
@@ -68,10 +71,11 @@ snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid 
 6b. [ ] Argument-pattern rules (for example allow write_file only under `reports/`) and "always reject" [CPO]
 7. [ ] Parallel tool calls when the model proposes several [CTO]
 8. [ ] Optional API token auth so the server can safely bind beyond localhost [CISO]
-9. [ ] Pluggable tools from a folder or MCP servers [CPO]
+9. [x] Tools from MCP servers (stdio), with Tools tab, API, CLI and approval gating [CPO]
+9b. [ ] Remote MCP servers over HTTP, and MCP in docker compose [CPO]
 10. [ ] Neural embedder option + pgvector HNSW for memory [CTO]
 11. [ ] Memory management UI: view, search and delete memories [CPO]
-12. [ ] Tagged v1.2.0 release (CHANGELOG written; tag pending) [COO]
+12. [ ] Tagged releases v1.1.0 to v1.4.0 (CHANGELOG written; tags pending) [COO]
 13. [ ] README landing rewrite and launch [CMO]
 
 ## Launch readiness checklist
@@ -80,18 +84,18 @@ snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid 
 - [x] Repo public [CEO]
 - [x] CI green on every PR (required check `test`) [CTO/COO]
 - [x] One-command quick start on a clean machine with a free no-key path (`docker compose up --build`, checked in CI) [CPO/COO]
-- [ ] README as landing page: pitch, real demo, usage, comparison with sources (demo and usage done; comparison table not yet in README) [CPO/CMO]
+- [x] README as landing page: pitch, real demo, usage, comparison with sources (comparison table added 2026-12-16) [CPO/CMO]
 - [x] SECURITY.md, Dependabot, least-privilege CI token, no secrets in repo, known secret leak fixed [CISO]
 - [x] Branch protection on main requiring CI status checks only [CISO/COO]
 - [ ] CONTRIBUTING.md (done), issue and PR templates (done 2026-12-15), CODE_OF_CONDUCT.md (done 2026-12-16), 3-5 good first issues [COO/CMO]
-- [ ] Semver tagged release with CHANGELOG.md (CHANGELOG done, version 1.3.0; tags pending) [COO]
+- [ ] Semver tagged release with CHANGELOG.md (CHANGELOG done, version 1.4.0; tags pending) [COO]
 - [ ] Package or container publishing workflow with steps for Shreyash [COO]
 - [ ] Cost and business model section with measured numbers (per-run token accounting now exists; Groq number not yet measured) [CFO]
 - [ ] Repo description, homepage and topics set (description and topics set; no homepage) [CMO]
 - [x] LAUNCH.md drafted per social post rules [CMO]
 - [ ] Private vulnerability reporting enabled (Shreyash) [CISO]
 
-Launch ready: **no** (7 of 14).
+Launch ready: **no** (8 of 14).
 
 ## Open decisions for Shreyash
 
@@ -100,7 +104,7 @@ Launch ready: **no** (7 of 14).
 3. Optional: add a `GROQ_API_KEY` repo secret if he wants a real-model smoke test in CI.
 4. Run one real task with his Groq key and prices from groq.com/pricing, so `python -m app usage`
    gives the first measured cost figure for LAUNCH.md.
-5. Tag v1.1.0, v1.2.0 and v1.3.0 as GitHub releases (CHANGELOG is ready).
+5. Tag v1.1.0, v1.2.0, v1.3.0 and v1.4.0 as GitHub releases (CHANGELOG is ready).
 6. Review the 8 Dependabot PRs (#2 to #9); the automated team does not merge PRs it did not open.
 
 ## Sources
@@ -119,6 +123,11 @@ Launch ready: **no** (7 of 14).
 12. OpenHands, Docker sandbox: https://docs.openhands.dev/openhands/usage/sandboxes/docker.md
 13. LangChain, Human-in-the-loop: https://docs.langchain.com/oss/python/langchain/human-in-the-loop
 14. OpenAI Agents SDK, Human-in-the-loop (always_approve / always_reject): https://openai.github.io/openai-agents-python/human_in_the_loop
+15. MCP specification, Tools (2025-11-25), and MCP blog on tool annotations: https://modelcontextprotocol.io/specification/2025-11-25/server/tools.md , https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/
+16. OpenAI Agents SDK, MCP: https://openai.github.io/openai-agents-python/mcp
+17. LangChain, MCP: https://docs.langchain.com/oss/python/langchain/mcp/index.html
+18. pydantic-ai, MCP client: https://ai.pydantic.dev/mcp/client
+19. smolagents, tools reference: https://huggingface.co/docs/smolagents/en/reference/tools
 
 ## Decision Log
 
@@ -140,3 +149,7 @@ Launch ready: **no** (7 of 14).
   is told) and per-session "always allow" rules (revocable; refused for run_code unless the
   sandbox is isolated), plus CODE_OF_CONDUCT.md. CTO's parallel tool calls are next.
   Minutes: [meetings/2026-12-16-0410.md](meetings/2026-12-16-0410.md).
+- **2026-12-16 20:10 IST.** Fifth meeting. Shipped MCP tools: a hand-written stdio MCP client,
+  servers from `mcp.json`, Tools tab, API and CLI, with every MCP tool asking first unless the
+  server is trusted and the tool is read-only. Bundled the README comparison table. CTO's
+  parallel calls deferred again with CTO's agreement. Minutes: [meetings/2026-12-16-2010.md](meetings/2026-12-16-2010.md).

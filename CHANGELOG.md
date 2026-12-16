@@ -6,6 +6,26 @@ All notable changes to this project are written down here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] (not tagged yet)
+
+### Added
+- MCP tools: list stdio MCP servers in `mcp.json` (or `MCP_CONFIG`) and their
+  tools become agent tools named `<server>__<tool>`. Hand-written JSON-RPC
+  client in `app/mcp.py` (initialize, paginated tools/list, tools/call,
+  timeouts with cancel, restart after a crash or timeout).
+- Tools tab in the UI, `GET /api/tools`, `GET /api/mcp`, `POST /api/mcp/reload`
+  and `python -m app tools`.
+- `examples/mcp_notes_server.py` (standard library only) and
+  `mcp.example.json`; the keyless demo model uses it for "save a note" tasks.
+- README: MCP section with two real screenshots, and a comparison table with sources.
+- CI installs the official MCP Python SDK so the interop test runs.
+
+### Security
+- Every MCP tool asks first in approval mode unless its server is marked
+  trusted and the tool declares `readOnlyHint: true`.
+- MCP servers do not inherit the app's environment; only PATH, HOME, locale
+  and the variables listed for them are passed. `mcp.json` is git-ignored.
+
 ## [1.3.0] (not tagged yet)
 
 ### Added
