@@ -23,7 +23,97 @@ It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...
 and run the same command. CI runs this exact quick start on every pull request.
 No Docker? See [Running locally](#running-locally).
 
-## New: model-written code runs in a real sandbox
+## New: plug in tools from any MCP server
+
+Loop now speaks [MCP](https://modelcontextprotocol.io) (Model Context Protocol), the common
+format for sharing agent tools. List a server in `mcp.json` and its tools appear next to the
+built-in ones: the model can call them, and approvals, budgets, the circuit breaker and the
+run history treat them like any other tool. The client is hand-written (about 400 lines in
+`app/mcp.py`, no SDK), like the rest of the loop.
+
+```bash
+cp mcp.example.json mcp.json      # a tiny keyless example server (examples/mcp_notes_server.py)
+python -m app tools               # lists every tool and each server's status
+python -m app api                 # Tools tab; try the "MCP: save & find a note" example
+```
+
+<p align="center">
+  <img src="docs/mcp-tools.png" alt="The Tools tab: the notes MCP server is connected and trusted, with 3 tools; notes__add_note asks first, notes__search_notes and notes__word_count run freely" width="80%" />
+  <br>
+  <em>Real screenshot (keyless mock mode): built-in tools and the example MCP server's tools, and which ones ask first.</em>
+</p>
+
+<p align="center">
+  <img src="docs/mcp-run.png" alt="A run that calls notes__add_note after approval, then notes__search_notes without asking, and gives a final answer" width="80%" />
+  <br>
+  <em>The same server in a run: the write waited for approval, the trusted read-only search did not.</em>
+</p>
+
+`mcp.json` uses the same shape as Claude Desktop and Cursor, so existing entries can be pasted in:
+
+```json
+{"mcpServers": {
+  "notes": {"command": "python", "args": ["examples/mcp_notes_server.py"],
+            "env": {"NOTES_DIR": "workspace"}, "trusted": true, "timeout": 20},
+  "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+             "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"}}
+}}
+```
+
+| Key | Meaning |
+|---|---|
+| `command`, `args` | the program to start; Loop talks to it over stdin/stdout |
+| `env` | the **only** environment the server gets besides PATH, HOME and locale. `${NAME}` copies one variable from Loop's environment. Loop's own secrets (`GROQ_API_KEY`, `DATABASE_URL`, `SANDBOX_TOKEN`) are never passed on |
+| `trusted` | default `false`. Only a trusted server's `readOnlyHint: true` lets a tool skip approval |
+| `timeout` | seconds per call (default `TOOL_TIMEOUT_SECONDS`) |
+
+Safety rules, following the MCP spec, which says clients must treat tool annotations as
+untrusted unless the server is trusted, and should keep a human able to deny tool calls:
+
+- **Every MCP tool asks first** in approval mode, unless its server is `"trusted": true` *and*
+  the tool declares `readOnlyHint: true`. An untrusted server claiming "read-only" still asks.
+- Tools are named `<server>__<tool>`, so a server cannot shadow `run_code` or `write_file`
+  (a clash is skipped and shown in the Tools tab).
+- Each call has a timeout. A server that times out or crashes is stopped and started again
+  on the next call, and its last stderr lines are shown in the Tools tab.
+- Results are flattened to text and capped at 4,000 characters; images are described, not sent.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/tools` | every tool: source (`builtin` or `mcp:<server>`), schema, whether it asks first |
+| `GET /api/mcp` | config path and each server's status, tools and recent stderr |
+| `POST /api/mcp/reload` | re-read `mcp.json` and restart servers (409 while a call waits for approval) |
+
+Honest limits: only local **stdio** servers for now (no remote HTTP servers, no OAuth).
+Text, image and resource results are supported; MCP prompts, resources browsing and
+sampling are not. With `docker compose up`, servers run inside the app container, so they
+must be installed in that image (the example server is not copied into it yet). Measured on
+the example server: 22 ms to start and list tools, 0.11 ms median per call (200 calls).
+Tested against a server built with the official MCP Python SDK 2.3.0 in CI.
+
+## How Loop compares
+
+| | Loop | OpenAI Agents SDK | LangChain | pydantic-ai | smolagents |
+|---|---|---|---|---|---|
+| Loop you can read in one file | yes (`app/agent.py`) | no | no | no | no |
+| Approve before a tool runs | yes, live in a UI, CLI and API | yes, pause and resume [1] | yes, middleware [2] | not verified | not verified |
+| Edit arguments before approving | yes | not documented [1] | yes [2] | not verified | not verified |
+| Per-run token and dollar budget | yes, live meter | not verified | not verified | yes, `UsageLimits` [3] | not verified |
+| Code sandbox without a paid service | Docker or compose | n/a | n/a | n/a | Docker and others [4] |
+| MCP tools | stdio, approval-gated by default | yes [5] | yes, adapters [6] | yes [7] | yes [8] |
+| Runs with no API key | yes (mock model) | not verified | not verified | not verified | not verified |
+
+"Not verified" means we did not confirm it in their docs, not that it is missing.
+Sources: [1] [OpenAI Agents SDK, human in the loop](https://openai.github.io/openai-agents-python/human_in_the_loop),
+[2] [LangChain, human in the loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop),
+[3] [pydantic-ai usage limits](https://pydantic.dev/docs/ai/api/pydantic-ai/usage/),
+[4] [smolagents, secure code execution](https://huggingface.co/docs/smolagents/main/tutorials/secure_code_execution.md),
+[5] [OpenAI Agents SDK, MCP](https://openai.github.io/openai-agents-python/mcp),
+[6] [LangChain, MCP](https://docs.langchain.com/oss/python/langchain/mcp/index.html),
+[7] [pydantic-ai, MCP client](https://ai.pydantic.dev/mcp/client),
+[8] [smolagents, tools](https://huggingface.co/docs/smolagents/en/reference/tools).
+
+## Model-written code runs in a real sandbox
 
 `run_code` runs Python the model wrote, and the model can be steered by anything it read
 (a web page, a file). So that code should not be able to reach the internet, read your
