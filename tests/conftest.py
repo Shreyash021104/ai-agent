@@ -3,6 +3,9 @@ import os
 # Shorten the tool timeout for the run_code timeout test. Must be set before
 # app.config is imported (which reads it once).
 os.environ.setdefault("TOOL_TIMEOUT_SECONDS", "3")
+# FastAPI's TestClient sends "Host: testserver"; let it through the DNS
+# rebinding check (tests/test_auth.py covers that check itself).
+os.environ.setdefault("ALLOWED_HOSTS", "testserver")
 
 import pytest  # noqa: E402
 
