@@ -65,6 +65,8 @@ services:
       MAX_COST_PER_RUN_USD: ${MAX_COST_PER_RUN_USD:-}
       PRICE_INPUT_PER_MTOK: ${PRICE_INPUT_PER_MTOK:-}
       PRICE_OUTPUT_PER_MTOK: ${PRICE_OUTPUT_PER_MTOK:-}
+      MEMORY_SCOPE: ${MEMORY_SCOPE:-session}
+      REMEMBER_RUNS: ${REMEMBER_RUNS:-done}
       SANDBOX: remote
       SANDBOX_URL: http://sandbox:8096
       # Login. Empty = no login, and the app only answers requests addressed to

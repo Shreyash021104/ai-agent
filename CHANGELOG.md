@@ -6,6 +6,38 @@ All notable changes to this project are written down here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] (not tagged yet)
+
+### Added
+- Memory tab: list, search (meaning or exact words), filter by session and kind,
+  edit, forget, forget a whole session, and teach the agent a fact or preference
+  for one session or every session. Each saved run outcome links to its run.
+- During a run, every recalled memory has a "forget" button and the new
+  "saved to memory" card has "undo". A "Remember this run" box turns saving off
+  for one run (`--no-remember` in the CLI, `"remember": false` in the API).
+- API: `GET/POST /api/memories`, `GET/PATCH/DELETE /api/memories/{id}`,
+  `DELETE /api/memories?session=..&kind=..` (needs a filter or `all=true`),
+  `GET /api/memories/stats`, `GET /api/memories/preview`.
+- CLI: `python -m app memory [SESSION]`, `memory search`, `memory add`,
+  `memory forget ID|--session S`. `python -m app run` prints what it recalled and
+  saved.
+- `MEMORY_SCOPE` and `REMEMBER_RUNS` settings.
+
+### Changed
+- A run now recalls only its own session's memories plus memories saved for
+  every session (`MEMORY_SCOPE=all` restores the old behaviour). With 10,000
+  memories over 100 sessions this cut recall from 786 ms to 9.7 ms.
+- Only runs that finish normally are saved as memories (`REMEMBER_RUNS=all` for
+  the old behaviour, `off` for none). The run trace says why a run was not saved.
+- `GET /api/memories` now returns `session`, `run_id`, `updated_at` and
+  `redacted` and accepts filters; with `q` it also matches exact words.
+
+### Security
+- Secrets are redacted before a memory is saved or edited (common API key
+  formats, `password=`/`token=`/`Bearer` values, private keys, passwords in URLs),
+  so a key typed into a task is no longer pasted into later prompts.
+- Memories from one session no longer leak into another session's prompt.
+
 ## [1.5.0] (not tagged yet)
 
 ### Added

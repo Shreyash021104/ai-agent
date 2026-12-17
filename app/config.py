@@ -63,6 +63,13 @@ class Config:
 
     # Memory retrieval
     memory_top_k: int = int(os.getenv("MEMORY_TOP_K", "3"))
+    # Which memories a run may recall: "session" (its own session's memories plus
+    # global ones you added for every session) or "all" (every session's memories,
+    # the behaviour before 1.6.0).
+    memory_scope: str = os.getenv("MEMORY_SCOPE", "session")
+    # Which finished runs are saved as memories: "done" (only runs that finished
+    # normally), "all" (also halted, over-budget and rejected runs) or "off".
+    remember_runs: str = os.getenv("REMEMBER_RUNS", "done")
 
 
 cfg = Config()

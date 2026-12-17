@@ -64,6 +64,12 @@ What the project does today:
   - Responses carry `X-Frame-Options: DENY`, `frame-ancestors 'none'`,
     `nosniff` and `no-referrer`, so the approval UI cannot be clickjacked.
 - The API binds to `127.0.0.1` by default.
+- **Long-term memory**: a run recalls only its own session's memories plus ones
+  saved for every session (`MEMORY_SCOPE`), only runs that finish normally are
+  saved (`REMEMBER_RUNS`), and secrets matching common key formats or
+  `password=`/`token=`/`Bearer` patterns are replaced with `[redacted]` before
+  saving. Every memory can be seen, edited and deleted in the Memory tab, API
+  and CLI; bulk delete refuses to run without a filter.
 
 What it does not do yet (do not rely on it for these):
 
@@ -75,6 +81,9 @@ What it does not do yet (do not rely on it for these):
   root-equivalent on that machine. Do not run the agent itself in a container
   with the Docker socket mounted; use `docker compose up` (remote mode) instead.
 - There is one shared token: no user accounts, roles or audit of who approved.
+- Memory redaction is pattern based. A secret in an unusual format can still be
+  saved; check the Memory tab and forget it. Sessions are a convenience, not a
+  security boundary: anyone with API access can read every session's memories.
 - Loop does not serve HTTPS. Beyond your own network, put a TLS proxy (Caddy,
   nginx) in front, or the token and cookie travel in clear text.
 - `ALLOW_NO_AUTH=1` (set by `docker compose`, which publishes on 127.0.0.1

@@ -18,7 +18,10 @@ answer, or a guardrail stops it:
                        or "always allow" a tool for the rest of the session
                        (saved as a rule you can revoke; refused for run_code while
                        code is not isolated)
-At the end the outcome is written to long-term memory for future runs to recall,
+At the end the outcome is written to long-term memory for future runs to recall
+(by default only runs that finished normally, so a halted or over-budget run does
+not teach later runs its failure; secrets are redacted first; the user can turn it
+off per run, and view, edit or forget any memory in the Memory tab),
 and the whole run (status, trace, answer) is saved to the run log so it can be
 inspected and replayed later.
 """
@@ -73,6 +76,26 @@ def always_allow_blocker(tool_name: str) -> Optional[str]:
 Approver = Callable[[str, str, str, dict], Decision]
 
 
+def memory_scope() -> str:
+    scope = cfg.memory_scope.strip().lower()
+    return scope if scope in ("session", "all") else "session"
+
+
+def should_not_remember(status: str, remember: Optional[bool]) -> Optional[str]:
+    """Why this run's outcome is NOT saved as a memory, or None to save it."""
+    if remember is False:
+        return "you turned memory off for this run"
+    if remember is True:
+        return None
+    mode = cfg.remember_runs.strip().lower()
+    if mode == "off":
+        return "REMEMBER_RUNS=off"
+    if mode != "all" and status != "done":
+        return (f"the run ended as {status!r}; only runs that finish normally are remembered "
+                "(REMEMBER_RUNS=all to keep every outcome)")
+    return None
+
+
 def resolve_approval_set(spec: Optional[Iterable[str] | str]) -> set[str]:
     """Turn "run_code,write_file", ["*"], or None into a set of tool names.
     "*" means every side-effecting tool. Unknown names are ignored."""
@@ -111,13 +134,16 @@ class Agent:
     def run(self, task: str, session: str | None = None, *,
             require_approval: Optional[Iterable[str] | str] = None,
             approver: Optional[Approver] = None,
-            budget: Optional[Budget] = None) -> Iterator[dict]:
+            budget: Optional[Budget] = None,
+            remember: Optional[bool] = None) -> Iterator[dict]:
         """Run the agent, yielding events as it works (for streaming UIs).
 
         require_approval: tool names that need a human decision before running
         (None = use the REQUIRE_APPROVAL setting). If a tool needs approval and
         no approver is given, the call is rejected (fail closed, never open).
-        budget: per-run token / dollar caps (None = server settings)."""
+        budget: per-run token / dollar caps (None = server settings).
+        remember: save this run's outcome as a memory? None = REMEMBER_RUNS
+        setting (only runs that finished normally, by default); False = never."""
         gated = resolve_approval_set(require_approval)
         session = session or DEFAULT_SESSION
         budget = budget if budget is not None else Budget.resolve()
@@ -135,7 +161,7 @@ class Agent:
         state = {"saved": False}
         try:
             yield from self._loop(task, session, run_id, gated, approver, emit, trace, state,
-                                  budget, usage)
+                                  budget, usage, remember)
         finally:
             if not state["saved"]:
                 # The consumer stopped early (e.g. the browser tab was closed) or
@@ -145,9 +171,10 @@ class Agent:
                                       trace=trace, answer="", usage=usage.as_dict())
 
     def _loop(self, task, session, run_id, gated, approver, emit, trace, state,
-              budget: Budget, usage: RunUsage) -> Iterator[dict]:
-        # 1) Long-term memory retrieval
-        memories = self.store.recall(task, top_k=cfg.memory_top_k)
+              budget: Budget, usage: RunUsage, remember: Optional[bool]) -> Iterator[dict]:
+        # 1) Long-term memory retrieval (this session's memories + global ones)
+        memories = self.store.recall(task, top_k=cfg.memory_top_k, session=session,
+                                     scope=memory_scope())
         if memories:
             yield emit({"type": "memory", "recalled": memories})
 
@@ -299,9 +326,16 @@ class Agent:
             status = "halted"
             yield emit({"type": "halted", "reason": answer})
 
-        # 2) Persist the outcome for future recall.
-        self.store.remember(f"Task: {task}\nOutcome: {answer}",
-                            kind="task_outcome", session=session)
+        # 2) Persist the outcome for future recall, unless this run should not teach
+        #    later runs anything (halted, over budget, or the user said no).
+        why_not = should_not_remember(status, remember)
+        if why_not:
+            yield emit({"type": "remembered", "saved": False, "reason": why_not})
+        else:
+            mem = self.store.remember(f"Task: {task}\nOutcome: {answer}", kind="task_outcome",
+                                      session=session, run_id=run_id)
+            yield emit({"type": "remembered", "saved": True, "memory_id": mem["id"],
+                        "text": mem["text"], "redacted": mem["redacted"]})
         done = emit({"type": "done", "status": status, "run_id": run_id,
                      "usage": usage.as_dict()})
         # 3) Save the full run to the run log (history + replay).
