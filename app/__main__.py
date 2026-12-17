@@ -13,6 +13,12 @@
     python -m app show RUN_ID         # print one saved run's full trace
     python -m app rules [SESSION]     # tools that run without asking ("always allow")
     python -m app rules revoke SESSION TOOL
+    python -m app memory [SESSION]    # saved memories (newest first)
+    python -m app memory search QUERY # memories ranked by similarity
+    python -m app memory add [--session S] [--kind fact|preference] TEXT
+    python -m app memory forget ID    # delete one memory
+    python -m app memory forget --session S   # delete a session's memories
+    python -m app run --no-remember "..."     # don't save this run as a memory
     python -m app sandbox             # where run_code runs, and what code can do there
     python -m app tools               # every tool, incl. MCP servers from mcp.json
     python -m app migrate             # create schema
@@ -53,6 +59,57 @@ def _pop_opt(args: list[str], name: str, cast):
             except ValueError:
                 sys.exit(f"{name}: not a number: {raw!r}")
     return None
+
+
+def _memory_cmd(rest: list[str]) -> None:
+    from .db import Store
+    store = Store(cfg.database_url); store.migrate()
+    try:
+        sub = rest[0] if rest else "list"
+        if sub == "search":
+            if len(rest) < 2:
+                sys.exit("usage: python -m app memory search QUERY")
+            rows = store.list_memories(q=" ".join(rest[1:]), limit=20)
+        elif sub == "add":
+            args = rest[1:]
+            session = _pop_opt(args, "--session", str)
+            kind = _pop_opt(args, "--kind", str) or "fact"
+            if kind not in ("fact", "preference", "task_outcome"):
+                sys.exit("--kind must be fact, preference or task_outcome")
+            if not args:
+                sys.exit("usage: python -m app memory add [--session S] [--kind K] TEXT")
+            m = store.remember(" ".join(args), kind=kind, session=session, metadata={"source": "user"})
+            note = f" ({m['redacted']} secret(s) redacted)" if m["redacted"] else ""
+            print(f"saved {m['id']} for {'session ' + session if session else 'every session'}{note}")
+            return
+        elif sub == "forget":
+            args = rest[1:]
+            session = _pop_opt(args, "--session", str)
+            if session is not None:
+                print(f"forgot {store.forget(session=session)} memory(ies) in session {session!r}")
+                return
+            if len(args) != 1:
+                sys.exit("usage: python -m app memory forget ID | --session S")
+            import uuid
+            try:
+                mid = str(uuid.UUID(args[0]))
+            except ValueError:
+                sys.exit("not a memory id")
+            ok = store.delete_memory(mid)
+            print("forgotten" if ok else "no such memory")
+            sys.exit(0 if ok else 1)
+        else:
+            session = None if sub == "list" else sub
+            rows = store.list_memories(session=session, limit=50)
+        if not rows:
+            print("no memories")
+        for m in rows:
+            score = f"{m['score']:.2f} " if "score" in m else ""
+            where = m["session"] if m["session"] is not None else "(all)"
+            text = m["text"].replace("\n", " / ")
+            print(f"{score}{m['created_at'][:16]}  {m['kind']:<12} {where:<12} {m['id']}  {text[:70]}")
+    finally:
+        store.close()
 
 
 def _ask(prompt: str) -> str:
@@ -124,7 +181,8 @@ def main() -> None:
         from .usage import Budget
         args = sys.argv[2:]
         approve = "--approve" in args
-        args = [a for a in args if a != "--approve"]
+        no_remember = "--no-remember" in args
+        args = [a for a in args if a not in ("--approve", "--no-remember")]
         max_tokens = _pop_opt(args, "--max-tokens", int)
         max_cost = _pop_opt(args, "--max-cost", float)
         session = _pop_opt(args, "--session", str)
@@ -137,6 +195,8 @@ def main() -> None:
         agent = Agent(store, default_llm())
         kw = {"require_approval": ["*"], "approver": _terminal_approver} if approve else {}
         kw["budget"] = Budget.resolve(max_tokens, max_cost)
+        if no_remember:
+            kw["remember"] = False
         for ev in agent.run(task, session, **kw):
             t = ev["type"]
             if t == "start":
@@ -161,6 +221,14 @@ def main() -> None:
                 print(f"     ✗ {ev['error']}", flush=True)
             elif t == "memory":
                 print(f"  🧠 recalled {len(ev['recalled'])} memory(ies)", flush=True)
+                for m in ev["recalled"]:
+                    print(f"     ({m['score']}) {m['id'][:8]}  {m['text'][:70]!r}", flush=True)
+            elif t == "remembered":
+                if ev["saved"]:
+                    print(f"  🧠 saved as memory {ev['memory_id']} "
+                          f"(python -m app memory forget {ev['memory_id']} to undo)", flush=True)
+                else:
+                    print(f"  🧠 not saved as a memory: {ev['reason']}", flush=True)
             elif t == "final":
                 print(f"\n✅ {ev['answer']}", flush=True)
             elif t == "halted":
@@ -234,6 +302,8 @@ def main() -> None:
             print("no 'always allow' rules: every gated tool call asks first")
         for r in rules:
             print(f"{r['created_at']:%Y-%m-%d %H:%M}  session={r['session']}  tool={r['tool']}")
+    elif cmd == "memory":
+        _memory_cmd(sys.argv[2:])
     elif cmd == "sandbox":
         from .sandbox import SandboxError, get_sandbox, self_check
         try:

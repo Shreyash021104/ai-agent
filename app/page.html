@@ -9,7 +9,7 @@
           --green:#6ee7b7; --blue:#4f8cff; --amber:#f5a623; --red:#ff5c5c; --purple:#b392f0; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-  header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:12px; }
+  header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   header h1 { font-size:18px; margin:0; } .dot{width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);}
   .pill{margin-left:auto;font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);border:1px solid var(--border);padding:4px 10px;border-radius:999px;}
   .wrap{max-width:900px;margin:0 auto;padding:24px;}
@@ -39,7 +39,7 @@
   .rule button{background:none;color:var(--muted);padding:0 6px;font-size:12px;} .rule button:hover{color:var(--red);}
   .ok .h{color:var(--green);} .no .h{color:var(--red);}
   .opts{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin:-8px 0 16px;}
-  .tabs{display:flex;gap:6px;margin-bottom:16px;}
+  .tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap;}
   .tabs button{background:transparent;color:var(--muted);border:1px solid var(--border);padding:6px 14px;font-size:12px;}
   .tabs button.on{color:var(--fg);border-color:var(--blue);}
   .run{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;cursor:pointer;}
@@ -78,6 +78,18 @@
   #login form{width:100%;max-width:420px;border:1px solid var(--border);border-radius:12px;background:var(--panel);padding:24px;}
   #login h2{margin:0 0 6px;font-size:18px;} #login input{width:100%;margin:14px 0 10px;}
   #login button{width:100%;} #login .err{color:var(--red);font-size:12px;min-height:18px;}
+  .memrow{display:flex;gap:6px;align-items:flex-start;margin-top:4px;}
+  .memrow .mt{flex:1;white-space:pre-wrap;word-break:break-word;}
+  .lnk{background:none;border:1px solid var(--border);color:var(--muted);padding:1px 8px;font-size:11px;font-weight:400;border-radius:999px;}
+  .lnk:hover{color:var(--red);border-color:var(--red);} .lnk.edit:hover{color:var(--blue);border-color:var(--blue);}
+  .memform{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;margin-bottom:12px;}
+  .memform textarea,.memtools input,.memtools select,.memform select,.memitem textarea{background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:13px/1.45 inherit;}
+  .memform textarea{resize:vertical;min-height:38px;}
+  .memtools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;} .memtools input{flex:1;min-width:180px;}
+  .memitem .h{flex-wrap:wrap;} .memitem .b{color:var(--fg);} .memitem textarea{width:100%;margin-top:8px;}
+  .tag{font-family:ui-monospace,monospace;font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid var(--border);color:var(--muted);}
+  .tag.fact{color:var(--blue);} .tag.preference{color:var(--purple);} .tag.task_outcome{color:var(--green);} .tag.red{color:var(--amber);}
+  @media (max-width:640px){ .memform{grid-template-columns:1fr 1fr;} .memform textarea{grid-column:1/-1;} }
   pre.cmd{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;}
 </style>
 </head>
@@ -97,7 +109,7 @@
   </form>
 </div>
 <div class="wrap">
-  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button><button id="tab-tools">Tools</button></div>
+  <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button><button id="tab-tools">Tools</button><button id="tab-mem">Memory</button></div>
   <section id="view-run">
   <div class="composer">
     <input id="task" placeholder="Give the agent a task…" />
@@ -111,6 +123,8 @@
   </div>
   <label class="opts"><input type="checkbox" id="approve" checked style="flex:none" />
     Ask me before side-effecting tools run (<span id="se">run_code, write_file</span>)</label>
+  <label class="opts" title="Save this run's outcome so later runs in this session can recall it. Halted or over-budget runs are never saved unless the server sets REMEMBER_RUNS=all.">
+    <input type="checkbox" id="remember" checked style="flex:none" /> Remember this run (see and edit memories in the Memory tab)</label>
   <div class="budget">Session:
     <input id="session" maxlength="200" value="default" title="Runs in the same session share 'always allow' rules." />
     <span class="rules" id="rules" style="margin:0"></span></div>
@@ -129,6 +143,24 @@
     <div class="budget">Period: <select id="udays" style="background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:6px">
       <option value="1">last 24 hours</option><option value="7">last 7 days</option><option value="30" selected>last 30 days</option><option value="365">last year</option></select></div>
     <div id="usage"></div>
+  </section>
+  <section id="view-mem" hidden>
+    <p class="note" id="memsum">Everything the agent remembers. A run recalls the few memories most similar to its task
+      and puts them in the prompt, so a wrong memory steers every later run. Fix or forget it here.</p>
+    <div class="memform">
+      <textarea id="memtext" rows="1" maxlength="4000" placeholder="Teach the agent something, e.g. 'Reports go in the reports/ folder'"></textarea>
+      <select id="memkind"><option value="fact">fact</option><option value="preference">preference</option></select>
+      <select id="memfor"><option value="session">this session</option><option value="all">every session</option></select>
+      <button id="memadd">Remember</button>
+    </div>
+    <div class="err" id="memerr" style="color:var(--red);font-size:12px;margin:-4px 0 8px"></div>
+    <div class="memtools">
+      <input id="memq" placeholder="Search memories (meaning or exact words)…" />
+      <select id="memsess"><option value="cur">this session</option><option value="any">all sessions</option><option value="global">every-session memories</option></select>
+      <select id="memkf"><option value="">any kind</option><option value="fact">facts</option><option value="preference">preferences</option><option value="task_outcome">task outcomes</option></select>
+      <button class="lnk" id="memwipe" title="Delete every memory in this session">forget this session</button>
+    </div>
+    <div id="memlist"></div>
   </section>
   <section id="view-sbx" hidden>
     <p class="note">The <b>run_code</b> tool runs Python the model wrote. A web page or file the agent read can steer
@@ -259,6 +291,7 @@ async function run() {
   card("task", "▸ TASK", esc(task));
 
   const body = {task, session: sessionName(), require_approval: $("approve").checked ? ["*"] : []};
+  if (!$("remember").checked) body.remember = false;
   if ($("maxtok").value !== "") body.max_tokens = parseInt($("maxtok").value, 10);
   if ($("maxcost").value !== "" && !$("maxcost").disabled) body.max_cost_usd = parseFloat($("maxcost").value);
   $("meter").style.display = "none";
@@ -346,8 +379,12 @@ function render(ev, replay) {
       if (ev.always) lines.push(`${esc(ev.name)} is now always allowed in this session (revoke next to the Session box)`);
       if (ev.always_refused) lines.push("not saved as 'always allow': " + esc(ev.always_refused));
       card(ev.approved ? "ok" : "no", head, lines.join("\n")); break; }
-    case "memory": card("mem", `🧠 recalled ${ev.recalled.length} memory(ies)`,
-                         ev.recalled.map(m=>`• (${m.score}) ${esc(m.text)}`).join("\n")); break;
+    case "memory": recalledCard(ev); break;
+    case "remembered":
+      if (!ev.saved) { card("mem", "🧠 not saved to memory", esc(ev.reason)); break; }
+      card("mem", "🧠 saved to memory", "");
+      memRows($("feed").lastChild, [{id: ev.memory_id, text: ev.text + (ev.redacted ? `\n(${ev.redacted} secret(s) redacted before saving)` : "")}], "undo");
+      break;
     case "tool_call": card("tc", `🔧 tool · ${esc(ev.name)}`, esc(JSON.stringify(ev.args))); break;
     case "tool_result": card("tr", `→ result · ${esc(ev.name)}`, esc(ev.result)); break;
     case "tool_error": card("te", `✗ error · ${esc(ev.name)}`, esc(ev.error)); break;
@@ -355,6 +392,102 @@ function render(ev, replay) {
     case "halted": card("halt", ev.budget_exceeded ? "💰 stopped by budget" : "⛔ halted", esc(ev.reason)); break;
   }
 }
+// Recalled memories, each with a one-click "forget": if a bad memory steered this
+// run, the user can remove it right where they see it.
+function recalledCard(ev) {
+  card("mem", `🧠 recalled ${ev.recalled.length} memory(ies)`, "");
+  memRows($("feed").lastChild, ev.recalled.map(m => ({id: m.id, text: `(${m.score}) ${m.text}`})), "forget");
+}
+function memRows(box, items, label) {
+  const b = document.createElement("div"); b.className = "b";
+  for (const m of items) {
+    const row = document.createElement("div"); row.className = "memrow";
+    row.innerHTML = `<span class="mt">${esc(m.text)}</span><button class="lnk" title="Delete this memory so no later run recalls it">${esc(label)}</button>`;
+    row.querySelector("button").onclick = async (e) => {
+      e.target.disabled = true;
+      const r = await fetch(`/api/memories/${encodeURIComponent(m.id)}`, {method: "DELETE"});
+      row.querySelector(".mt").style.textDecoration = "line-through";
+      e.target.textContent = r.ok ? "forgotten" : (r.status === 404 ? "already gone" : "failed");
+    };
+    b.appendChild(row);
+  }
+  box.appendChild(b);
+}
+
+const memSessionParam = () => {
+  const v = $("memsess").value;
+  return v === "cur" ? `&session=${encodeURIComponent(sessionName())}` : v === "global" ? "&global=true" : "";
+};
+async function loadMemory() {
+  $("memwipe").hidden = $("memsess").value !== "cur";
+  $("memwipe").textContent = `forget session "${sessionName()}"`;
+  try {
+    const st = await (await fetch("/api/memories/stats")).json();
+    const mine = (st.sessions.find(x => x.session === sessionName()) || {}).total || 0;
+    const glob = (st.sessions.find(x => x.session === null) || {}).total || 0;
+    $("memsum").innerHTML = `<b>${num(st.total)}</b> memories in total · <b>${num(mine)}</b> in session <b>${esc(sessionName())}</b> · <b>${num(glob)}</b> for every session. `
+      + (st.scope === "session" ? `A run recalls up to ${st.top_k} similar memories from its own session and the every-session ones.`
+                                : `A run recalls up to ${st.top_k} similar memories from <b>any</b> session (MEMORY_SCOPE=all).`)
+      + (st.remember_runs === "done" ? " Only runs that finish normally are saved." : st.remember_runs === "off" ? " Runs are not saved (REMEMBER_RUNS=off)." : " Every run is saved, including halted ones.");
+  } catch (e) {}
+  const q = $("memq").value.trim();
+  const kind = $("memkf").value;
+  const rows = await (await fetch(`/api/memories?limit=100${q ? "&q=" + encodeURIComponent(q) : ""}${memSessionParam()}${kind ? "&kind=" + kind : ""}`)).json();
+  $("memlist").innerHTML = rows.length ? "" : `<div class="meta">${q ? "Nothing matches." : "No memories here yet. Finish a run, or teach the agent something above."}</div>`;
+  for (const m of rows) $("memlist").appendChild(memItem(m));
+}
+function memItem(m) {
+  const d = document.createElement("div");
+  d.className = "event memitem";
+  d.innerHTML = `<div class="h"><span class="tag ${esc(m.kind)}">${esc(m.kind)}</span>
+      <span class="tag">${m.session == null ? "every session" : "session " + esc(m.session)}</span>
+      ${m.score != null ? `<span class="tag">match ${m.score}</span>` : ""}
+      ${m.redacted ? `<span class="tag red" title="Secrets were replaced with [redacted] before saving">${m.redacted} redacted</span>` : ""}
+      <span class="meta" style="margin-left:auto">${esc(new Date(m.updated_at || m.created_at).toLocaleString())}${m.updated_at ? " (edited)" : ""}</span>
+      ${m.run_id ? `<button class="lnk edit run-link" title="Open the run that saved this">run</button>` : ""}
+      <button class="lnk edit">edit</button><button class="lnk del">forget</button></div>
+    <div class="b">${esc(m.text)}</div>`;
+  if (m.run_id) d.querySelector(".run-link").onclick = () => replay(m.run_id);
+  d.querySelector(".del").onclick = async () => {
+    const r = await fetch(`/api/memories/${encodeURIComponent(m.id)}`, {method: "DELETE"});
+    if (r.ok || r.status === 404) d.remove();
+  };
+  d.querySelector(".h .edit:not(.run-link)").onclick = () => {
+    if (d.querySelector("textarea")) return;
+    const ta = document.createElement("textarea"); ta.rows = 3; ta.maxLength = 4000; ta.value = m.text;
+    const save = document.createElement("button"); save.className = "lnk edit"; save.textContent = "save";
+    const err = document.createElement("div"); err.className = "meta"; err.style.color = "var(--red)";
+    save.onclick = async () => {
+      const r = await fetch(`/api/memories/${encodeURIComponent(m.id)}`, {method: "PATCH",
+        headers: {"content-type": "application/json"}, body: JSON.stringify({text: ta.value})});
+      if (!r.ok) { err.textContent = await r.text(); return; }
+      d.replaceWith(memItem(await r.json()));
+    };
+    d.append(ta, save, err); ta.focus();
+  };
+  return d;
+}
+$("memadd").onclick = async () => {
+  const text = $("memtext").value.trim();
+  $("memerr").textContent = "";
+  if (!text) return;
+  const body = {text, kind: $("memkind").value, session: $("memfor").value === "all" ? null : sessionName()};
+  const r = await fetch("/api/memories", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) { $("memerr").textContent = await r.text(); return; }
+  const m = await r.json();
+  if (m.redacted) $("memerr").textContent = `Saved, with ${m.redacted} secret(s) replaced by [redacted].`;
+  $("memtext").value = "";
+  loadMemory();
+};
+let memTimer = null;
+$("memq").oninput = () => { clearTimeout(memTimer); memTimer = setTimeout(loadMemory, 250); };
+$("memsess").onchange = loadMemory; $("memkf").onchange = loadMemory;
+$("memwipe").onclick = async () => {
+  if (!confirm(`Forget every memory in session "${sessionName()}"? This cannot be undone.`)) return;
+  await fetch(`/api/memories?session=${encodeURIComponent(sessionName())}`, {method: "DELETE"});
+  loadMemory();
+};
+
 function sbxBadge(s) {
   if (!s) return;
   $("sbx").textContent = s.isolated ? `🔒 sandbox: ${s.mode}` : `⚠ sandbox: ${s.mode} (not isolated)`;
@@ -385,13 +518,14 @@ async function sandboxCheck() {
 $("sbxgo").onclick = sandboxCheck;
 $("sbx").onclick = () => show("sbx");
 function show(view) {
-  for (const v of ["run", "hist", "usage", "sbx", "tools"]) {
+  for (const v of ["run", "hist", "usage", "sbx", "tools", "mem"]) {
     $("view-" + v).hidden = view !== v;
     $("tab-" + v).classList.toggle("on", view === v);
   }
   if (view === "hist") loadRuns();
   if (view === "usage") loadUsage();
   if (view === "tools") loadTools();
+  if (view === "mem") loadMemory();
 }
 
 function renderMcp(st) {
@@ -477,6 +611,7 @@ $("udays").onchange = loadUsage;
 $("tab-usage").onclick = () => show("usage");
 $("tab-sbx").onclick = () => show("sbx");
 $("tab-tools").onclick = () => show("tools");
+$("tab-mem").onclick = () => show("mem");
 $("tab-run").onclick = () => show("run");
 $("tab-hist").onclick = () => show("hist");
 $("go").onclick = run;
