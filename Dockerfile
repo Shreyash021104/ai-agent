@@ -25,7 +25,7 @@ USER agent
 
 EXPOSE 8095
 HEALTHCHECK --interval=5s --timeout=3s --retries=20 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/api/config', timeout=2)"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/healthz', timeout=2)"
 
 # Create the database schema (idempotent), then serve.
 CMD ["sh", "-c", "python scripts/migrate.py && exec python -m app api"]

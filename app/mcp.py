@@ -47,7 +47,7 @@ from .config import cfg
 from .tools import TOOLS, Tool, ToolError
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "loop-agent", "version": "1.4.0"}
+CLIENT_INFO = {"name": "loop-agent", "version": "1.5.0"}
 MAX_RESULT_CHARS = 4000
 _SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SYSTEMROOT")
