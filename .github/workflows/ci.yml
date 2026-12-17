@@ -80,6 +80,19 @@ jobs:
           curl -fsS 'http://127.0.0.1:8095/api/usage?days=1' | tee /tmp/usage.json
           grep -q '"over_budget_runs":1' /tmp/usage.json
 
+      - name: Memory (over-budget run not saved, secrets redacted, forget works)
+        run: |
+          set -eu
+          grep -q '"type": "remembered", "saved": false' /tmp/run.txt
+          curl -fsS -X POST http://127.0.0.1:8095/api/memories -H 'content-type: application/json' \
+            -d '{"text":"deploy with token=ghp_abcdefghijklmnopqrstuvwxyz0123456789","session":"ci"}' | tee /tmp/mem.json
+          grep -q 'token=\[redacted\]' /tmp/mem.json
+          ! grep -q 'ghp_' /tmp/mem.json
+          curl -fsS 'http://127.0.0.1:8095/api/memories?session=ci' | grep -q '"redacted":1'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE 'http://127.0.0.1:8095/api/memories')
+          test "$code" = 400
+          curl -fsS -X DELETE 'http://127.0.0.1:8095/api/memories?session=ci' | grep -q '"deleted":1'
+
       - name: Access control (DNS rebinding and cross-site requests are refused)
         run: |
           set -eu
