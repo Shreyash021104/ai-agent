@@ -54,6 +54,15 @@ community asks.
   The check costs about 1.5 microseconds per request (measured, 100,000 calls).
 - Limitation: one shared token, no user accounts, no built-in HTTPS.
 - 133 automated tests.
+- Since 1.6.0 (verified 2026-12-18): before this release a run in session `bob` recalled a memory
+  saved by session `alice`, and a key typed as `token=ghp_...` was saved word for word. Now recall
+  is scoped to the session plus "every session" memories, and known key formats are redacted.
+- Halted, rejected and over-budget runs are no longer saved as memories by default.
+- Memory tab, API and CLI: search, edit, forget one or a whole session, teach a fact; a recalled
+  memory can be forgotten from the run feed.
+- Measured: 10,000 memories over 100 sessions, recall 786 ms unscoped vs 9.7 ms scoped (median of 5).
+- Limitation: redaction is pattern based; recall still scans a session's rows in Python (no pgvector yet).
+- 152 automated tests.
 
 ## Angle
 

@@ -23,6 +23,62 @@ It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...
 and run the same command. CI runs this exact quick start on every pull request.
 No Docker? See [Running locally](#running-locally).
 
+## New: see, fix and forget what the agent remembers
+
+Every finished run is saved as a memory, and later runs recall the few most similar
+memories into their prompt. That is useful until a memory is wrong, private or stale:
+then it quietly steers every later run. The new **Memory** tab (and API and CLI) puts
+you in charge of it.
+
+<p align="center">
+  <img src="docs/memory.png" alt="The Memory tab: a form to teach the agent a fact or preference, a search box with session and kind filters, and memory cards with kind, session, a '1 redacted' badge, and run, edit and forget buttons" width="100%" />
+  <br>
+  <em>Real screenshot: memories from two sessions plus one for every session. The token typed into a fact was redacted before saving.</em>
+</p>
+
+- **See** every memory, newest first, or **search** by meaning or exact words. Filter by
+  session and kind (fact, preference, task outcome). Each saved outcome links to its run.
+- **Fix** a memory in place (it is re-embedded, so recall uses the new wording), or
+  **teach** the agent a fact or preference for one session or for every session.
+- **Forget** one memory, or a whole session. During a run, each recalled memory has a
+  `forget` button, and the "saved to memory" card has `undo`.
+- **Turn it off per run** with the "Remember this run" box (`--no-remember` in the CLI,
+  `"remember": false` in the API).
+
+<p align="center">
+  <img src="docs/memory-run.png" alt="A run feed: 'recalled 3 memories' with a forget button on each, the final answer, and a 'saved to memory' card with an undo button" width="100%" />
+</p>
+
+Three defaults changed, because we tested what happened before:
+
+| Before 1.6.0 (checked on a live server) | Now |
+|---|---|
+| A run in session `bob` recalled a memory saved by session `alice`. | A run recalls only its own session's memories plus ones you saved for every session (`MEMORY_SCOPE=all` restores the old way). |
+| A rejected, halted or over-budget run was saved, so later runs learned "Stopped: over budget". | Only runs that finish normally are saved (`REMEMBER_RUNS=all` keeps everything, `off` saves nothing). |
+| A key typed into a task (`token=ghp_...`) was saved word for word and pasted into later prompts. | Known key formats (Groq, OpenAI, GitHub, AWS, Slack, Google, private keys), `password=`/`token=`/`Bearer` values and passwords in URLs become `[redacted]` before saving. |
+
+Measured on this machine: with 10,000 memories spread over 100 sessions, recall took
+786 ms per run across all sessions and 9.7 ms scoped to one session (median of 5).
+Redaction adds about 20 microseconds per memory.
+
+```bash
+python -m app memory                       # newest memories
+python -m app memory search "deploy"       # ranked by similarity
+python -m app memory add --kind preference "Reports go in reports/"   # every session
+python -m app memory forget <id>           # or: forget --session work
+curl -X DELETE "http://127.0.0.1:8095/api/memories?session=work"   # API: forget a session
+```
+
+API: `GET /api/memories?q=&session=&global=&kind=`, `POST /api/memories`,
+`PATCH /api/memories/{id}`, `DELETE /api/memories/{id}`, `DELETE /api/memories?session=..`
+(a filter or `all=true` is required, so a missing parameter never wipes everything),
+`GET /api/memories/stats`, and `GET /api/memories/preview?task=..&session=..` to see what a
+task would recall before running it.
+
+Honest limits: redaction is pattern based, so a secret in an unusual format can still be
+saved (forget it in the Memory tab); recall still scans the session's rows in Python, so
+very large single sessions will want pgvector (on the roadmap).
+
 ## New: approve tool calls from your phone (safely)
 
 Loop can run code and write files, so the API now checks who is asking. Set an
@@ -402,7 +458,9 @@ summary, and upgrading a database created by version 1.0); and the **code sandbo
 (the Docker command is locked down, the sandbox service runs code, enforces its token and
 timeouts, the self check reports gaps honestly, the API refuses calls from the sandbox, and,
 when `LOOP_TEST_DOCKER_IMAGE` is set, a real container with no network and a read-only
-filesystem whose runaway snippet is killed).
+filesystem whose runaway snippet is killed); and **memory you control** (only finished runs
+are saved, per-run opt out, recall scoped to the session, secrets redacted, and the memory
+API and CLI: add, search, edit, delete, and bulk forget that refuses to run without a filter).
 
 ## Running locally
 
@@ -435,8 +493,9 @@ export GROQ_API_KEY=gsk_...
 - **Parallel tool calls** — the loop currently executes tool calls sequentially; models can
   request several at once.
 - **Streaming tokens** from the model (not just events) for a snappier UI.
-- **Memory hygiene** — dedupe/summarize memories and add recency/importance weighting so the
-  store doesn't grow unbounded or drown relevant facts.
+- **Memory hygiene**: you can now see, edit and forget memories, and failed runs are no
+  longer saved; next would be dedupe/summarize and recency/importance weighting so a
+  long-lived session does not drown relevant facts.
 
 ## Security
 
