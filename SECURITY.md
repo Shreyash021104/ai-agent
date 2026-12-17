@@ -48,9 +48,22 @@ What the project does today:
     auto-approved call is still recorded in the run's trace.
   - "Always allow" is refused for `run_code` unless the sandbox is isolated,
     and a saved `run_code` rule is ignored if isolation is later turned off.
-  - Because the API has no login, anyone who can reach it can create or revoke
-    rules. Keep it on localhost until API token auth lands (roadmap).
-- The API binds to `127.0.0.1` by default and has **no authentication**.
+- **Access control** (`app/auth.py`), on every request:
+  - Host check against DNS rebinding: without `API_TOKEN`, only requests
+    addressed to localhost, 127.0.0.1, [::1] or a name in `ALLOWED_HOSTS` are
+    answered.
+  - Origin check: POST, DELETE and other state-changing requests from another
+    site's page get 403 (`ALLOWED_ORIGINS` adds trusted front ends).
+  - Optional token (`API_TOKEN`, at least 16 characters; `python -m app token`
+    makes a 256-bit one): every API request needs `Authorization: Bearer` or
+    the sign-in cookie (HttpOnly, SameSite=Strict, an HMAC of the token, invalid
+    once the token changes). Token comparisons are constant time. Failed logins
+    are limited to 10 per minute per client address.
+  - `python -m app api` refuses to bind a non-loopback address without a token
+    unless `ALLOW_NO_AUTH=1`.
+  - Responses carry `X-Frame-Options: DENY`, `frame-ancestors 'none'`,
+    `nosniff` and `no-referrer`, so the approval UI cannot be clickjacked.
+- The API binds to `127.0.0.1` by default.
 
 What it does not do yet (do not rely on it for these):
 
@@ -61,8 +74,12 @@ What it does not do yet (do not rely on it for these):
 - With `SANDBOX=docker`, the agent needs access to the Docker daemon, which is
   root-equivalent on that machine. Do not run the agent itself in a container
   with the Docker socket mounted; use `docker compose up` (remote mode) instead.
-- Exposing the API beyond localhost lets anyone run code on your machine.
-  Keep `API_HOST=127.0.0.1` unless you put it behind your own auth.
+- There is one shared token: no user accounts, roles or audit of who approved.
+- Loop does not serve HTTPS. Beyond your own network, put a TLS proxy (Caddy,
+  nginx) in front, or the token and cookie travel in clear text.
+- `ALLOW_NO_AUTH=1` (set by `docker compose`, which publishes on 127.0.0.1
+  only) turns off the bind refusal. If you publish the port elsewhere, set
+  `API_TOKEN` too.
 
 ## Supported versions
 

@@ -80,6 +80,16 @@ jobs:
           curl -fsS 'http://127.0.0.1:8095/api/usage?days=1' | tee /tmp/usage.json
           grep -q '"over_budget_runs":1' /tmp/usage.json
 
+      - name: Access control (DNS rebinding and cross-site requests are refused)
+        run: |
+          set -eu
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: attacker.example:8095' http://127.0.0.1:8095/api/config)
+          test "$code" = 403
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: http://attacker.example' http://127.0.0.1:8095/api/mcp/reload)
+          test "$code" = 403
+          curl -fsS http://127.0.0.1:8095/healthz
+          curl -fsS http://127.0.0.1:8095/api/auth | grep -q '"required":false'
+
       - name: Sandbox is isolated (probe runs inside the sandbox container)
         run: |
           set -eu

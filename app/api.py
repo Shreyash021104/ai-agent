@@ -23,7 +23,13 @@ startup. GET /api/tools lists every tool with where it comes from and whether it
 asks first; GET /api/mcp shows each server's status; POST /api/mcp/reload
 re-reads the config file and restarts the servers. In remote mode the API refuses requests that
 come from the sandbox itself, so code running there cannot drive the agent
-(for example approve its own tool calls)."""
+(for example approve its own tool calls).
+
+Access control (app/auth.py): every request passes a Host check (DNS rebinding),
+an Origin check for state-changing requests (cross-site requests), and, when
+API_TOKEN is set, a token check. GET /api/auth says whether a login is needed,
+POST /api/login {"token": ...} sets an HttpOnly session cookie, POST /api/logout
+clears it, and GET /healthz is an unauthenticated liveness probe."""
 from __future__ import annotations
 
 import json
@@ -43,6 +49,7 @@ from pydantic import BaseModel, Field
 from .agent import (DEFAULT_SESSION, MAX_EDITED_ARGS_CHARS, Agent, always_allow_blocker,
                     resolve_approval_set)
 from .approvals import ApprovalBroker
+from .auth import COOKIE, SECURITY_HEADERS, policy as auth_policy
 from .config import cfg
 from .db import Store
 from .llm import default_llm
@@ -100,6 +107,27 @@ async def refuse_sandbox_callers(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def access_control(request: Request, call_next):
+    """Host, Origin and token checks for every request (see app/auth.py).
+    Registered after the sandbox guard, so it runs first."""
+    refused = auth_policy.refusal(request.method, request.url.path, request.headers)
+    if refused:
+        status, detail = refused
+        resp = JSONResponse({"detail": detail}, status_code=status)
+        if status == 401:
+            resp.headers["WWW-Authenticate"] = 'Bearer realm="loop"'
+    else:
+        resp = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    return resp
+
+
+class LoginBody(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
 class RunBody(BaseModel):
     task: str = Field(min_length=1, max_length=4000)
     session: str = Field(default="default", max_length=200)
@@ -133,6 +161,43 @@ async def index():
     return PAGE
 
 
+@app.get("/healthz")
+async def healthz():
+    """Liveness probe that needs no login (used by the Docker HEALTHCHECK)."""
+    return {"ok": True}
+
+
+def _authenticated(request: Request) -> bool:
+    return auth_policy.token_ok(request.headers.get("authorization"),
+                                request.cookies.get(COOKIE))
+
+
+@app.get("/api/auth")
+async def auth_status(request: Request):
+    """Does this server need a login, and is this browser signed in?"""
+    return {"required": auth_policy.required, "authenticated": _authenticated(request)}
+
+
+@app.post("/api/login")
+async def login(body: LoginBody, request: Request):
+    client = request.client.host if request.client else "?"
+    ok, err = auth_policy.check_login(client, body.token)
+    if not ok:
+        status = 429 if err and err.startswith("too many") else (400 if not auth_policy.required else 401)
+        raise HTTPException(status, err)
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(COOKIE, auth_policy.session_value(), httponly=True, samesite="strict",
+                    secure=request.url.scheme == "https", path="/", max_age=30 * 24 * 3600)
+    return resp
+
+
+@app.post("/api/logout")
+async def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
 @app.get("/api/config")
 async def config():
     prices = Prices.from_config()
@@ -153,6 +218,7 @@ async def config():
                                      if (r := always_allow_blocker(t))},
             "sandbox": _sandbox_info(),
             "tool_count": len(tool_catalog()),
+            "access": auth_policy.describe(),
             "mcp_servers": len(mcp_registry.servers)}
 
 

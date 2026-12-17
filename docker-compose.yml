@@ -67,9 +67,17 @@ services:
       PRICE_OUTPUT_PER_MTOK: ${PRICE_OUTPUT_PER_MTOK:-}
       SANDBOX: remote
       SANDBOX_URL: http://sandbox:8096
-    # The API has no login, so it is published on localhost only.
+      # Login. Empty = no login, and the app only answers requests addressed to
+      # localhost. To reach it from another machine: set API_TOKEN (make one with
+      # `openssl rand -base64 32` or `python -m app token`) and API_PUBLISH=0.0.0.0.
+      API_TOKEN: ${API_TOKEN:-}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      # The container listens on 0.0.0.0 so the published port works. That is
+      # safe without a token only because the port is published on 127.0.0.1.
+      # If you change API_PUBLISH, set API_TOKEN as well.
+      ALLOW_NO_AUTH: "1"
     ports:
-      - "127.0.0.1:8095:8095"
+      - "${API_PUBLISH:-127.0.0.1}:8095:8095"
     volumes:
       - workspace:/data/workspace
 

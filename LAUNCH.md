@@ -46,6 +46,14 @@ community asks.
   says it is read-only. Servers get none of Loop's own secrets.
 - Limitation: stdio servers only, no remote HTTP servers or OAuth yet.
 - 103 automated tests.
+- Since 1.5.0 (verified 2026-12-17): before this release a request with `Host: attacker.example`
+  started a run that executed code (DNS rebinding), and a cross-site POST could restart MCP
+  servers. Both now return 403. CI checks both against `docker compose up`.
+- Optional `API_TOKEN`: sign-in form in the UI, Bearer token for scripts, HttpOnly SameSite=Strict
+  cookie that holds an HMAC of the token. `python -m app api` refuses `0.0.0.0` without a token.
+  The check costs about 1.5 microseconds per request (measured, 100,000 calls).
+- Limitation: one shared token, no user accounts, no built-in HTTPS.
+- 133 automated tests.
 
 ## Angle
 

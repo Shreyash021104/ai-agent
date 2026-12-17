@@ -11,6 +11,14 @@ class Config:
     api_host: str = os.getenv("API_HOST", "127.0.0.1")
     api_port: int = int(os.getenv("API_PORT", "8095"))
 
+    # Access control (see app/auth.py). API_TOKEN turns on login; it is needed
+    # to serve beyond this machine. Without it, only requests addressed to
+    # localhost (or a name in ALLOWED_HOSTS) are answered.
+    api_token: str = os.getenv("API_TOKEN", "")
+    allowed_hosts: str = os.getenv("ALLOWED_HOSTS", "")
+    allowed_origins: str = os.getenv("ALLOWED_ORIGINS", "")
+    allow_no_auth: bool = os.getenv("ALLOW_NO_AUTH", "") in ("1", "true", "yes")
+
     # LLM: with no GROQ_API_KEY the agent runs on the deterministic MockLLM, so the
     # whole thing is demo-able and testable with zero external setup.
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")

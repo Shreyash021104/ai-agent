@@ -70,13 +70,32 @@
   .chk .p{font-family:ui-monospace,monospace;font-size:11px;font-weight:700;} .chk .p.y{color:var(--green);} .chk .p.n{color:var(--red);} .chk .p.w{color:var(--amber);}
   .chk .d{color:var(--muted);font-size:12px;}
   .verdict{font-size:15px;font-weight:600;margin:0 0 10px;}
+  .lock{font-size:11px;font-family:ui-monospace,monospace;padding:4px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);}
+  .lock.on{color:var(--green);border-color:rgba(110,231,183,.4);}
+  .lock button{background:none;color:var(--muted);padding:0 0 0 8px;font-size:11px;font-weight:400;} .lock button:hover{color:var(--red);}
+  #login{position:fixed;inset:0;z-index:10;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:16px;}
+  #login[hidden]{display:none;}
+  #login form{width:100%;max-width:420px;border:1px solid var(--border);border-radius:12px;background:var(--panel);padding:24px;}
+  #login h2{margin:0 0 6px;font-size:18px;} #login input{width:100%;margin:14px 0 10px;}
+  #login button{width:100%;} #login .err{color:var(--red);font-size:12px;min-height:18px;}
   pre.cmd{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;}
 </style>
 </head>
 <body>
 <header><span class="dot"></span><h1>Loop</h1><span style="color:var(--muted)">a tool-calling AI agent with memory</span>
   <span class="sbx" id="sbx" title="Where model-written code runs. Click for details.">sandbox …</span>
+  <span class="lock" id="lock" hidden></span>
   <span class="pill" id="mode" style="margin-left:0">…</span></header>
+<div id="login" hidden>
+  <form id="loginform" autocomplete="off">
+    <h2>🔒 Sign in to Loop</h2>
+    <p class="note" style="margin:0">This agent can run code and write files, so it needs its access token.
+      It is the <code>API_TOKEN</code> the server was started with.</p>
+    <input id="logintoken" type="password" placeholder="API token" autocomplete="current-password" />
+    <div class="err" id="loginerr"></div>
+    <button id="loginbtn" type="submit">Sign in</button>
+  </form>
+</div>
 <div class="wrap">
   <div class="tabs"><button id="tab-run" class="on">Run</button><button id="tab-hist">History</button><button id="tab-usage">Usage</button><button id="tab-sbx">Sandbox</button><button id="tab-tools">Tools</button></div>
   <section id="view-run">
@@ -132,6 +151,42 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+// Access control: any 401 means this browser is not signed in, so show the login
+// form instead of a broken page. Signing in sets an HttpOnly cookie and reloads.
+const _fetch = window.fetch.bind(window);
+function showLogin(msg) {
+  $("login").hidden = false;
+  if (msg) $("loginerr").textContent = msg;
+  $("logintoken").focus();
+}
+window.fetch = async (...a) => {
+  const r = await _fetch(...a);
+  if (r.status === 401 && !String(a[0]).startsWith("/api/login")) showLogin();
+  return r;
+};
+$("loginform").onsubmit = async (e) => {
+  e.preventDefault();
+  $("loginbtn").disabled = true; $("loginerr").textContent = "";
+  const r = await _fetch("/api/login", {method:"POST", headers:{"content-type":"application/json"},
+                                        body: JSON.stringify({token: $("logintoken").value})});
+  $("loginbtn").disabled = false;
+  if (r.ok) { location.reload(); return; }
+  let msg = r.statusText;
+  try { msg = (await r.json()).detail || msg; } catch (err) {}
+  $("loginerr").textContent = typeof msg === "string" ? msg : "Enter the token.";
+};
+_fetch("/api/auth").then(r => r.json()).then(a => {
+  if (!a.required) {
+    $("lock").hidden = false;
+    $("lock").textContent = "localhost only";
+    $("lock").title = "No login is set (API_TOKEN), so this server only answers requests addressed to localhost.";
+    return;
+  }
+  if (!a.authenticated) { showLogin(); return; }
+  $("lock").hidden = false; $("lock").className = "lock on";
+  $("lock").innerHTML = `🔒 signed in<button title="Forget this browser's session">sign out</button>`;
+  $("lock").querySelector("button").onclick = async () => { await _fetch("/api/logout", {method:"POST"}); location.reload(); };
+}).catch(() => {});
 const esc = (s) => (s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 const num = (n) => Number(n||0).toLocaleString();

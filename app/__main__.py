@@ -1,6 +1,7 @@
 """Entrypoint:
 
     python -m app api                 # HTTP API + chat UI
+    python -m app token               # print a new random API_TOKEN (login for the API/UI)
     python -m app run "your task"     # run the agent once in the terminal
     python -m app run --approve "..." # ask y/n before each side-effecting tool
     python -m app run --approve --session work "..."
@@ -100,7 +101,18 @@ def main() -> None:
 
     if cmd == "api":
         import uvicorn
+        from .auth import bind_problem, is_loopback, policy
+        problem = bind_problem(cfg.api_host, policy)
+        if problem:
+            sys.exit(f"error: {problem}")
+        where = "localhost" if is_loopback(cfg.api_host) else cfg.api_host
+        print(f"Loop API on http://{where}:{cfg.api_port} · "
+              + ("login: API_TOKEN required" if policy.required
+                 else "no login: answers requests addressed to localhost only"), flush=True)
         uvicorn.run("app.api:app", host=cfg.api_host, port=cfg.api_port, log_level="warning")
+    elif cmd == "token":
+        from .auth import generate_token
+        print(generate_token())
     elif cmd == "migrate":
         from .db import Store
         s = Store(cfg.database_url); s.migrate(); s.close()
