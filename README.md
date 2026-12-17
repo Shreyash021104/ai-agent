@@ -23,6 +23,46 @@ It starts on the keyless mock model. For a real model, put `GROQ_API_KEY=gsk_...
 and run the same command. CI runs this exact quick start on every pull request.
 No Docker? See [Running locally](#running-locally).
 
+## New: approve tool calls from your phone (safely)
+
+Loop can run code and write files, so the API now checks who is asking. Set an
+access token and you can run Loop on a home server or a cloud VM and approve its
+tool calls from any browser; leave it unset and Loop stays a localhost-only tool,
+now protected against the browser attacks that hit local AI servers.
+
+```bash
+export API_TOKEN=$(python -m app token)      # 43 random characters
+API_HOST=0.0.0.0 python -m app api           # open http://your-server:8095 and paste the token
+curl -H "Authorization: Bearer $API_TOKEN" http://your-server:8095/api/runs
+```
+
+With Docker: `API_TOKEN=... API_PUBLISH=0.0.0.0 docker compose up --build`.
+
+<p align="center">
+  <img src="docs/login.png" alt="The Loop sign-in form: a token field, a 'wrong token' error and a Sign in button" width="70%" />
+  <br>
+  <em>Real screenshot: with API_TOKEN set, the UI asks for the token first (here after a wrong one).</em>
+</p>
+
+| Without `API_TOKEN` (default) | With `API_TOKEN` |
+|---|---|
+| Answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]` (plus `ALLOWED_HOSTS`). This blocks **DNS rebinding**, where a web page points its own domain at 127.0.0.1 to talk to local servers. | Every API request needs `Authorization: Bearer <token>` or the sign-in cookie. Any host name works, or only those in `ALLOWED_HOSTS` if you set it. |
+| `python -m app api` refuses to listen on `0.0.0.0` (override with `ALLOW_NO_AUTH=1` only behind your own proxy or firewall). | The cookie is HttpOnly and SameSite=Strict, holds an HMAC of the token (not the token), and dies when you change the token. 10 failed logins per minute per address lock that address out for the rest of the minute. |
+
+Always on: POST/DELETE requests from another site's page are refused (Origin check,
+`ALLOWED_ORIGINS` for extra front ends), and the UI cannot be framed by another site
+(so nobody can trick you into clicking Approve). `GET /healthz` needs no login.
+
+Before this release, we checked: a request with `Host: attacker.example` could start a
+run that executed code, and a cross-site form POST could restart MCP servers. Both now
+get 403, and CI checks both against `docker compose up` on every pull request. The MCP
+spec asks local servers to do the same ("Servers MUST validate the Origin header ... to
+prevent DNS rebinding attacks"), and a similar default was the subject of CVE-2025-66414
+in the MCP TypeScript SDK.
+
+Honest limits: one shared token, no user accounts or roles; no HTTPS of its own (put
+Caddy or nginx in front when you go beyond your LAN, or the token travels in clear text).
+
 ## New: plug in tools from any MCP server
 
 Loop now speaks [MCP](https://modelcontextprotocol.io) (Model Context Protocol), the common
@@ -373,6 +413,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python scripts/migrate.py
 python -m app api                       # chat UI at http://localhost:8095
+python -m app token                     # a random API_TOKEN, to serve beyond localhost
 # or run once in the terminal:
 python -m app run "Compute the sum of 1..100 and save it to a file"
 ```
@@ -401,7 +442,8 @@ export GROQ_API_KEY=gsk_...
 
 See [SECURITY.md](SECURITY.md). Short version: use `docker compose up` or `SANDBOX=docker`
 before giving the agent untrusted tasks (run `python -m app sandbox` to check), keep the
-API on localhost (it has no login), and use approval mode with a real model.
+API on localhost unless you set `API_TOKEN` (and use HTTPS beyond your LAN), and use
+approval mode with a real model.
 
 ## License
 

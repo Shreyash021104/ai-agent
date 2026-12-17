@@ -6,6 +6,27 @@ All notable changes to this project are written down here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] (not tagged yet)
+
+### Added
+- Optional access token: `API_TOKEN` turns on a login. The UI shows a sign-in
+  form, the API accepts `Authorization: Bearer <token>`, and `POST /api/login` /
+  `POST /api/logout` / `GET /api/auth` manage an HttpOnly session cookie.
+  `python -m app token` prints a random token. `GET /healthz` for probes.
+- `API_PUBLISH` in docker compose to publish beyond 127.0.0.1 (with a token).
+- Workflow that builds and publishes the container image to GitHub Container
+  Registry when a `v*` tag is pushed.
+
+### Security
+- Fixed: the API answered requests with any Host header, so a web page using
+  DNS rebinding could start runs that execute code. Without a token it now
+  answers only requests addressed to loopback names or `ALLOWED_HOSTS`.
+- Fixed: cross-site POSTs without a body (for example `/api/mcp/reload`) were
+  accepted. State-changing requests now need a matching Origin.
+- `python -m app api` refuses to listen on a non-loopback address without a
+  token (`ALLOW_NO_AUTH=1` to override behind your own proxy).
+- Anti-framing and nosniff headers on every response.
+
 ## [1.4.0] (not tagged yet)
 
 ### Added

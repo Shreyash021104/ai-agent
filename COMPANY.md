@@ -27,6 +27,7 @@ committing to a framework.
 | LangGraph / LangChain | Interrupts for human-in-the-loop with checkpointing (docs page could not be fetched this meeting; not verified in detail) | Loop has no graph abstraction and no checkpointer; easier to read, less durable across restarts |
 | pydantic-ai | `UsageLimits` caps requests, tokens and cost per run and raises `UsageLimitExceeded` [9] | Loop shows the meter live in a UI, keeps per-run usage in history, and stops before proposed tools run |
 | MCP support (several SDKs) | OpenAI Agents SDK [16], LangChain [17], pydantic-ai [18] and smolagents [19] all document MCP tool support | Loop's MCP client is hand-written and small; MCP tools ask first unless the user marks the server trusted and the tool is read-only, per the spec [15] |
+| Jupyter Server / MLflow (local web tools that run code) | Jupyter: token auth "on by default" [20]; MLflow 3.5+: allowed-hosts, CORS origins and X-Frame-Options middleware against DNS rebinding [21] | Loop now does both: Host and Origin checks by default, token login when served beyond localhost |
 | smolagents | Local executor plus remote executors (Docker, E2B, Modal, Blaxel); its docs warn no local Python sandbox is fully secure [11] | Loop ships a Docker and a compose sandbox with no paid service, and a probe that shows what code can actually do |
 | CrewAI | Users have asked how to get approval *before* a tool runs; `human_input=true` asked after execution (forum, March 2025) [3] | Loop gates the call before execution and fails closed |
 
@@ -43,21 +44,23 @@ prompt). A real Groq figure still needs one run with a real key; no Groq price w
 this meeting (the pricing page's table did not render when fetched).
 MCP cost (measured 2026-12-16): the bundled example server took 22 ms to start and list tools,
 and 0.11 ms median per call over 200 calls; no paid service, no new runtime dependency.
+Access control cost (measured 2026-12-17): the Host, Origin and token check takes about 1.5
+microseconds per request (100,000 calls); no new dependency.
 Sandbox cost (measured 2026-12-15): the Docker sandbox is free and added about 0.2 s per code
 snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid sandbox service.
 
-## Status table (updated 2026-12-16 20:10 IST)
+## Status table (updated 2026-12-17 12:10 IST)
 
 | Seat | Status | Top risk |
 |---|---|---|
-| CEO | MCP tools shipped: users bring their own tools | Differentiation vs pydantic-ai / OpenAI Agents SDK (all support MCP) |
-| CPO | Tools tab, `mcp.json`, keyless example server | Stdio only; no remote HTTP MCP servers or OAuth |
-| CTO | 103 tests; hand-written MCP client, SDK interop tested | Tool calls still sequential; approvals single-process |
-| CISO | MCP tools ask first unless trusted + read-only; no secret inheritance | API has no auth, so anyone reaching it can approve calls |
-| COO | CI installs MCP SDK for interop test; CHANGELOG 1.4.0 | No tagged release; no image publishing workflow |
-| CMO | Comparison table with sources in README; 2 new real screenshots | Name "Loop" collides with Microsoft Loop |
-| CFO | MCP: 22 ms startup, 0.11 ms per call (measured) | No measured Groq cost yet (needs a real key run) |
-| GC | No new runtime dependency; SDK (MIT) test-only | Name not trademark-checked |
+| CEO | Access control shipped: Loop can be served beyond localhost with a token | No release yet, so nobody can `docker run` it |
+| CPO | Sign-in form, approve from another device | No memory management UI |
+| CTO | 133 tests; one middleware, 1.5 us per request | Tool calls still sequential (deferred three times) |
+| CISO | DNS rebinding and cross-site POST fixed (verified 403 in CI) | One shared token; no HTTPS of its own |
+| COO | GHCR publish workflow on `v*` tags, smoke-tested refusal | Workflow untested until the first tag |
+| CMO | README section with real sign-in screenshot | Name "Loop" collides with Microsoft Loop |
+| CFO | Auth overhead measured (1.5 us) | No measured Groq cost yet (needs a real key run) |
+| GC | No new dependency (stdlib hmac/secrets) | Name not trademark-checked |
 
 ## Roadmap (prioritized)
 
@@ -70,12 +73,13 @@ snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid 
 6. [x] "Always allow this tool for this session" option and editable arguments before approval [CPO]
 6b. [ ] Argument-pattern rules (for example allow write_file only under `reports/`) and "always reject" [CPO]
 7. [ ] Parallel tool calls when the model proposes several [CTO]
-8. [ ] Optional API token auth so the server can safely bind beyond localhost [CISO]
+8. [x] Access control: Host/Origin checks, optional API token with sign-in, bind refusal [CISO]
 9. [x] Tools from MCP servers (stdio), with Tools tab, API, CLI and approval gating [CPO]
 9b. [ ] Remote MCP servers over HTTP, and MCP in docker compose [CPO]
 10. [ ] Neural embedder option + pgvector HNSW for memory [CTO]
 11. [ ] Memory management UI: view, search and delete memories [CPO]
-12. [ ] Tagged releases v1.1.0 to v1.4.0 (CHANGELOG written; tags pending) [COO]
+12. [ ] Tagged release v1.5.0 (CHANGELOG written; GHCR publish workflow ready; tag pending) [COO]
+14. [ ] Approval notifications (webhook or push) so a waiting call reaches you away from the UI [CPO]
 13. [ ] README landing rewrite and launch [CMO]
 
 ## Launch readiness checklist
@@ -87,15 +91,15 @@ snippet (0.20 s median vs 0.013 s for a plain subprocess, 5 runs each); no paid 
 - [x] README as landing page: pitch, real demo, usage, comparison with sources (comparison table added 2026-12-16) [CPO/CMO]
 - [x] SECURITY.md, Dependabot, least-privilege CI token, no secrets in repo, known secret leak fixed [CISO]
 - [x] Branch protection on main requiring CI status checks only [CISO/COO]
-- [ ] CONTRIBUTING.md (done), issue and PR templates (done 2026-12-15), CODE_OF_CONDUCT.md (done 2026-12-16), 3-5 good first issues [COO/CMO]
+- [ ] CONTRIBUTING.md (done), issue and PR templates (done 2026-12-15), CODE_OF_CONDUCT.md (done 2026-12-16), 3-5 good first issues (drafted 2026-12-17, see meeting) [COO/CMO]
 - [ ] Semver tagged release with CHANGELOG.md (CHANGELOG done, version 1.4.0; tags pending) [COO]
-- [ ] Package or container publishing workflow with steps for Shreyash [COO]
+- [x] Package or container publishing workflow with steps for Shreyash (`publish-image.yml`; Shreyash pushes tag `v1.5.0`, then sets the GHCR package to public in its settings) [COO]
 - [ ] Cost and business model section with measured numbers (per-run token accounting now exists; Groq number not yet measured) [CFO]
 - [ ] Repo description, homepage and topics set (description and topics set; no homepage) [CMO]
 - [x] LAUNCH.md drafted per social post rules [CMO]
 - [ ] Private vulnerability reporting enabled (Shreyash) [CISO]
 
-Launch ready: **no** (8 of 14).
+Launch ready: **no** (9 of 14).
 
 ## Open decisions for Shreyash
 
@@ -104,7 +108,8 @@ Launch ready: **no** (8 of 14).
 3. Optional: add a `GROQ_API_KEY` repo secret if he wants a real-model smoke test in CI.
 4. Run one real task with his Groq key and prices from groq.com/pricing, so `python -m app usage`
    gives the first measured cost figure for LAUNCH.md.
-5. Tag v1.1.0, v1.2.0, v1.3.0 and v1.4.0 as GitHub releases (CHANGELOG is ready).
+5. Push tag `v1.5.0` and make a GitHub release from CHANGELOG (this also publishes the image to
+   ghcr.io via `publish-image.yml`); then set the package's visibility to public in GitHub.
 6. Review the 8 Dependabot PRs (#2 to #9); the automated team does not merge PRs it did not open.
 
 ## Sources
@@ -128,6 +133,10 @@ Launch ready: **no** (8 of 14).
 17. LangChain, MCP: https://docs.langchain.com/oss/python/langchain/mcp/index.html
 18. pydantic-ai, MCP client: https://ai.pydantic.dev/mcp/client
 19. smolagents, tools reference: https://huggingface.co/docs/smolagents/en/reference/tools
+20. Jupyter Server, Security: https://jupyter-server.readthedocs.io/en/stable/operators/security.html
+21. MLflow, Network security: https://mlflow.org/docs/latest/self-hosting/security/network/
+22. MCP specification, Transports (Origin validation, DNS rebinding): https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+23. GHSA-w48q-cv73-mx4w (CVE-2025-66414), MCP TypeScript SDK: https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-w48q-cv73-mx4w
 
 ## Decision Log
 
@@ -153,3 +162,7 @@ Launch ready: **no** (8 of 14).
   servers from `mcp.json`, Tools tab, API and CLI, with every MCP tool asking first unless the
   server is trusted and the tool is read-only. Bundled the README comparison table. CTO's
   parallel calls deferred again with CTO's agreement. Minutes: [meetings/2026-12-16-2010.md](meetings/2026-12-16-2010.md).
+- **2026-12-17 12:10 IST.** Sixth meeting. CISO showed a live DNS rebinding request ran code.
+  Shipped access control (Host and Origin checks, optional `API_TOKEN` with sign-in, bind
+  refusal, anti-framing headers) plus a GHCR image publishing workflow. CTO's parallel calls and
+  CPO's memory UI are next. Minutes: [meetings/2026-12-17-1210.md](meetings/2026-12-17-1210.md).
