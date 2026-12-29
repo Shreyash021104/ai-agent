@@ -350,10 +350,9 @@ Set `REQUIRE_APPROVAL=*` to turn approval on for every API and CLI run by defaul
 
 ## The problem this is built around
 
-The gap between "I've called an LLM API" and "I understand agents" is the gap that gets you
-past the résumé screen for AI roles. This project closes it by building the agent loop *by
-hand*, so the interesting, production-shaping problems are visible instead of hidden inside a
-framework:
+Calling an LLM API is not the same as understanding agents. This project builds the agent loop
+*by hand*, so the interesting, production-shaping problems are visible instead of hidden inside
+a framework:
 
 1. **The agent loop itself.** The model doesn't "do" anything — it proposes a **tool call**;
    *you* execute it and feed the result back; repeat until it produces a final answer. That
